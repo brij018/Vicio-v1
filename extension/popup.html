@@ -1,0 +1,42 @@
+<!-- Popup UI for Vicio: mode selector (Suggest / Auto) -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vicio</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      min-width: 160px;
+      padding: 12px 16px;
+      margin: 0;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: 1rem;
+      letter-spacing: 0.05em;
+    }
+    label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 6px 0;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <h2>Vicio</h2>
+  <label>
+    <input type="radio" name="mode" value="suggest" id="modeSuggest" />
+    Suggest
+  </label>
+  <label>
+    <input type="radio" name="mode" value="auto" id="modeAuto" />
+    Auto
+  </label>
+  <script src="popup.js"></script>
+</body>
+</html>

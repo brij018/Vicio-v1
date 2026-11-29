@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Vicio",
+  "version": "0.1.0",
+  "description": "Assists in playing krillion.io by suggesting or auto-submitting answers.",
+  "content_scripts": [
+    {
+      "matches": ["https://krillion.io/*", "https://www.krillion.io/*"],
+      "js": ["adapters/krillion.js", "adapters/index.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "permissions": ["storage"],
+  "host_permissions": ["http://localhost:8000/*"]
+}
