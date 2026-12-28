@@ -3,7 +3,13 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { distance } from "fastest-levenshtein";
-import { TIER_POINTS, TIER_RANK_THRESHOLDS, VALIDITY_PRIOR, ALIAS_GUARD } from "./config.js";
+import {
+  TIER_POINTS,
+  TIER_RANK_THRESHOLDS,
+  VALIDITY_PRIOR,
+  RARITY_BIAS_MULTIPLIERS,
+  ALIAS_GUARD,
+} from "./config.js";
 
 const DEFAULT_FREQ_PATH = fileURLToPath(
   new URL("../data/count_1w.txt", import.meta.url)
@@ -121,11 +127,11 @@ export function aliasGuardFactor(candidate, commonAnswers = []) {
 /**
  * Compute the expected score for a candidate answer.
  * @param {string} candidate
- * @param {{ pAccepted: number, direction?: "rare" | "common", commonAnswers?: Array<{ name: string, aliases?: string[] }>, familiarity?: number }} opts
+ * @param {{ pAccepted: number, direction?: "rare" | "common", commonAnswers?: Array<{ name: string, aliases?: string[] }>, familiarity?: number, rareBias?: boolean }} opts
  */
 export function expectedScore(
   candidate,
-  { pAccepted, direction = "rare", commonAnswers = [], familiarity } = {}
+  { pAccepted, direction = "rare", commonAnswers = [], familiarity, rareBias = false } = {}
 ) {
   const { tier: freqTier, unknown } = tierFor(candidate, direction);
   const useFamiliarity =
@@ -146,6 +152,13 @@ export function expectedScore(
   const pEffective = baseP * prior;
   const expected = pEffective * points * guardFactor;
 
+  // Apply ultra-rare ranking bias only to sufficiently confident answers so hallucinations don't win.
+  const rarityWeight =
+    rareBias && direction === "rare" && pAccepted >= 0.5
+      ? (RARITY_BIAS_MULTIPLIERS[tier] ?? 1)
+      : 1;
+  const rankScore = expected * rarityWeight;
+
   return {
     candidate,
     tier,
@@ -156,13 +169,15 @@ export function expectedScore(
     unknown,
     tierSource,
     expected,
+    rarityWeight,
+    rankScore,
   };
 }
 
 /**
- * Score and sort a list of candidate objects descending by expected score.
+ * Score and sort a list of candidate objects descending by rankScore (or expected when rareBias is off).
  * @param {Array<{ answer: string, pAccepted: number, familiarity?: number }>} list
- * @param {{ direction?: "rare" | "common", commonAnswers?: Array<{ name: string, aliases?: string[] }> }} [opts]
+ * @param {{ direction?: "rare" | "common", commonAnswers?: Array<{ name: string, aliases?: string[] }>, rareBias?: boolean }} [opts]
  */
 export function rankCandidates(list, opts = {}) {
   return list
@@ -173,5 +188,5 @@ export function rankCandidates(list, opts = {}) {
         familiarity: item.familiarity,
       })
     )
-    .sort((a, b) => b.expected - a.expected);
+    .sort((a, b) => b.rankScore - a.rankScore || b.expected - a.expected);
 }

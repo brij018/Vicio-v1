@@ -216,20 +216,25 @@
   // Registration
   // ---------------------------------------------------------------------------
   window.__vicioAdapters = window.__vicioAdapters || [];
+  if (window.__vicioAdapters.some((a) => a.id === "krillion")) return;
   window.__vicioAdapters.push({
     id: "krillion",
+    game: "krillion",
     family: "rarity-trivia",
+    direction: "rare",
     scoring: { direction: "rare" },
 
     matches(url) {
       try {
         const { hostname } = new URL(url);
-        return hostname === "krillion.io" || hostname === "www.krillion.io";
+        return hostname === "krillion.io" || hostname.endsWith(".krillion.io");
       } catch {
         return false;
       }
     },
 
+    getRoot: root,
+    isPendingSad: () => Boolean(document.querySelector(".ds-mascot img.sad")),
     getPhase,
     readProgress,
     readPrompt,

@@ -1,16 +1,25 @@
-// Adapter registry: returns the first registered adapter that matches a given URL.
+// Adapter registry: resolves the highest-priority registered adapter matching a URL.
 
-// NOTE: This file is loaded after all adapters/krillion.js (and any future adapters)
-// have already pushed themselves onto window.__vicioAdapters, because manifest.json
-// lists them in that order.
+// Most-specific matches (path-scoped like munillion) are evaluated before general domains,
+// and the optional "generic" fallback is always evaluated last.
+const PRIORITY_ORDER = ["munillion", "krillion", "cosmillion", "quizzara", "generic"];
+
+function adapterPriority(adapter) {
+  const idx = PRIORITY_ORDER.indexOf(adapter?.id);
+  return idx === -1 ? PRIORITY_ORDER.length - 1 : idx;
+}
 
 function getAdapter(url) {
-  const adapters = window.__vicioAdapters || [];
+  const adapters = [...(window.__vicioAdapters || [])].sort(
+    (a, b) => adapterPriority(a) - adapterPriority(b)
+  );
   for (const adapter of adapters) {
-    if (adapter.matches(url)) return adapter;
+    if (adapter && typeof adapter.matches === "function" && adapter.matches(url)) {
+      return adapter;
+    }
   }
   return null;
 }
 
-// Expose on window so DevTools / other scripts can inspect the registry.
+// Expose on window so DevTools / content scripts can inspect the registry.
 window.__vicioGetAdapter = getAdapter;

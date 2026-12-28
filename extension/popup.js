@@ -1,16 +1,17 @@
-// Popup script: saves and restores the Suggest/Auto mode in chrome.storage.local.
+// Popup script: checks backend health via background PING and displays Suggest-only status.
 
-const radios = document.querySelectorAll('input[name="mode"]');
+const dot = document.getElementById("healthDot");
+const text = document.getElementById("healthText");
 
-// Restore saved mode (default: "suggest")
-chrome.storage.local.get("mode", ({ mode = "suggest" }) => {
-  const target = document.querySelector(`input[value="${mode}"]`);
-  if (target) target.checked = true;
-});
+chrome.runtime.sendMessage({ type: "PING" }, (response) => {
+  if (chrome.runtime.lastError || !response?.ok) {
+    dot.className = "dot err";
+    const err = chrome.runtime.lastError?.message || response?.error || "offline";
+    text.textContent = `Backend offline (${err})`;
+    return;
+  }
 
-// Persist selection on change
-radios.forEach((radio) => {
-  radio.addEventListener("change", () => {
-    chrome.storage.local.set({ mode: radio.value });
-  });
+  dot.className = "dot ok";
+  const name = response.data?.name || "Vicio";
+  text.textContent = `Backend ready (${name})`;
 });

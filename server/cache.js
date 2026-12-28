@@ -41,6 +41,8 @@ function scheduleFlush() {
   if (typeof flushTimer.unref === "function") flushTimer.unref();
 }
 
+export { db, scheduleFlush, DB_PATH };
+
 process.once("SIGINT", () => {
   flush();
   process.exit(0);

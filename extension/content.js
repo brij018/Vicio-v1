@@ -1,28 +1,28 @@
-// Content script: game-agnostic orchestrator — delegates all DOM reads to the adapter.
+// Content script (Suggest-only): game-agnostic observer that displays suggestions and logs outcomes.
 
 (function () {
+  // Guard against double injection in the same isolated world.
+  if (window.__vicio) return;
+
   // ---------------------------------------------------------------------------
   // 1. Adapter lookup — happens once per page load.
   // ---------------------------------------------------------------------------
-  const adapter = window.__vicioGetAdapter(location.href);
+  const adapter = window.__vicioGetAdapter?.(location.href);
   if (!adapter) {
     console.log("[Vicio] no adapter for this site");
     return;
   }
 
-  // Read mode from storage (informational; no action taken yet in this step).
-  chrome.storage.local.get("mode", ({ mode = "suggest" }) => {
-    console.log("[Vicio] mode:", mode);
-  });
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.mode) {
-      console.log("[Vicio] mode changed:", changes.mode.oldValue, "->", changes.mode.newValue);
-    }
-  });
+  const gameId = adapter.game || adapter.id;
+  const gameFamily = adapter.family || "rarity-trivia";
+  const gameDirection = adapter.direction || adapter.scoring?.direction || "rare";
+  const overlay = window.__vicioOverlay || null;
+  overlay?.setGame(adapter.id);
 
-  // Expose everything for manual DevTools testing.
+  // Expose read-only helpers for manual DevTools testing.
   window.__vicio = {
     adapter,
+    overlay,
     getPhase:        adapter.getPhase,
     readProgress:    adapter.readProgress,
     readPrompt:      adapter.readPrompt,
@@ -35,31 +35,260 @@
     readCorrection:  adapter.readCorrection,
   };
 
-  // ---------------------------------------------------------------------------
-  // 2. Per-prompt state.
-  //    lastResultIndex: the readProgress().index for which we already fired a result
-  //    event. Using index (not a boolean) means we correctly reset across prompts
-  //    even if the phase briefly passes through "pending" between rounds.
-  // ---------------------------------------------------------------------------
-  let lastPhase         = null;    // last phase value we logged
-  let lastPromptKey     = null;    // "${index}|${text}" — deduplicates prompt events
-  let lastResultIndex   = null;    // progress index for which result was already fired
-  let lastPendingIndex  = null;    // progress index for which "feedback pending" was logged
-  let lastCorrection    = null;    // last #answer-correction text we logged
-
-  // Reject deduplication: track the DOM node + whether shake class was re-applied.
-  // We want to log the same text twice if the shake restarts (new reject for same word).
-  let lastRejectEl      = null;    // the .ds-reject element we last logged
-  let lastRejectHadShake = false;  // did it have .ds-reject-shake when we last logged?
+  console.log(`[Vicio] loaded on ${location.href} (${adapter.id}, Suggest-only)`);
 
   // ---------------------------------------------------------------------------
-  // 3. Reject interval — polls every 250 ms while phase is "answering".
-  //    Clears itself the moment phase leaves "answering".
+  // 2. Per-prompt state & passive outcome logging.
   // ---------------------------------------------------------------------------
+  let lastPhase        = null;    // last phase value we logged
+  let lastPromptKey    = null;    // "${index}|${text}" — deduplicates prompt logs
+  let lastRequestKey   = null;    // "${index}:${normalizedText}" — deduplicates ANSWER calls
+  let activePromptText = null;    // preserved across feedback phase when prompt unmounts
+  let activePromptKey  = null;    // "${index}:${normalizedText}" for outcome dedupe
+  let latestRequestId  = 0;       // guards against stale async ANSWER responses
+  let lastResultIndex  = null;    // progress index for which result was already logged
+  let lastPendingIndex = null;    // progress index for which "feedback pending" was logged
+  let lastCorrection   = null;    // last correction text we logged
+  const sentOutcomes   = new Set(); // "${promptKey}|${answerNorm}|${outcome}"
+  const candidateMeta  = new Map(); // answerNorm -> scored item from backend
+
+  function normalizePromptText(text) {
+    return String(text ?? "")
+      .toLowerCase()
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/[?.]+$/, "")
+      .trim();
+  }
+
+  function normalizeAnswerText(text) {
+    return String(text ?? "")
+      .trim()
+      .replace(/^[\u201C\u2018"']+|[\u201D\u2019"']+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  let contextInvalidated = false;
+  let activeBodyObserver = null;
+
+  function isContextValid() {
+    try {
+      return Boolean(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function handleInvalidContext() {
+    if (contextInvalidated) return;
+    contextInvalidated = true;
+    clearAnswerSafetyTimer();
+    clearTimeout(debounceTimer);
+    stopRejectInterval();
+    if (mainObserver) {
+      mainObserver.disconnect();
+      mainObserver = null;
+    }
+    if (activeBodyObserver) {
+      activeBodyObserver.disconnect();
+      activeBodyObserver = null;
+    }
+    try {
+      overlay?.error("Vicio was reloaded — refresh this tab (Ctrl+Shift+R)");
+    } catch {
+      // Ignore errors after extension context invalidation.
+    }
+  }
+
+  function isInvalidContextError(err) {
+    return String(err?.message || err || "").includes("Extension context invalidated");
+  }
+
+  function emitOutcome(outcome, answer, extra = {}) {
+    if (!isContextValid()) {
+      handleInvalidContext();
+      return;
+    }
+    if (!activePromptText || !activePromptKey) return;
+    const rawAnswer = String(answer ?? "").trim();
+    if (!rawAnswer && outcome !== "timed_out") return;
+
+    const answerNorm = normalizeAnswerText(rawAnswer || "—");
+    const dedupeKey = `${activePromptKey}|${answerNorm}|${outcome}`;
+    if (sentOutcomes.has(dedupeKey)) return;
+    sentOutcomes.add(dedupeKey);
+
+    const meta = candidateMeta.get(answerNorm);
+    const payload = {
+      game: gameId,
+      family: gameFamily,
+      direction: gameDirection,
+      prompt: activePromptText,
+      answer: rawAnswer || "—",
+      outcome,
+      source: "suggest",
+      tier: extra.tier ?? meta?.tier ?? null,
+      tierSource: extra.tierSource ?? meta?.tierSource ?? null,
+      pAccepted: extra.pAccepted ?? meta?.pAccepted ?? null,
+      pEffective: extra.pEffective ?? meta?.pEffective ?? null,
+      points: extra.points ?? (outcome === "landed" ? meta?.points ?? null : 0),
+    };
+
+    try {
+      if (!isContextValid()) {
+        handleInvalidContext();
+        return;
+      }
+      chrome.runtime.sendMessage({ type: "OUTCOME", payload }, () => {
+        try {
+          void chrome.runtime.lastError;
+        } catch {
+          // Ignore errors after context invalidation.
+        }
+      });
+    } catch (err) {
+      if (isInvalidContextError(err)) {
+        handleInvalidContext();
+      }
+      // Fire-and-forget: never block gameplay or UI.
+    }
+  }
+
+  const ANSWER_SAFETY_TIMEOUT_MS = 16_000;
+  let answerSafetyTimer = null;
+
+  function clearAnswerSafetyTimer() {
+    if (answerSafetyTimer !== null) {
+      clearTimeout(answerSafetyTimer);
+      answerSafetyTimer = null;
+    }
+  }
+
+  function requestAnswer(prompt, { force = false } = {}) {
+    if (!isContextValid()) {
+      handleInvalidContext();
+      return;
+    }
+
+    const reqKey = `${prompt.index ?? ""}:${normalizePromptText(prompt.text)}`;
+    if (!force && reqKey === lastRequestKey) return;
+    lastRequestKey = reqKey;
+    activePromptText = prompt.text;
+    activePromptKey = reqKey;
+    candidateMeta.clear();
+
+    clearAnswerSafetyTimer();
+    const reqId = ++latestRequestId;
+
+    if (!isContextValid()) {
+      handleInvalidContext();
+      return;
+    }
+
+    overlay?.loading(prompt);
+    console.log("[Vicio] -> ANSWER", { reqId, promptKey: reqKey, game: gameId, prompt: prompt.text });
+
+    answerSafetyTimer = setTimeout(() => {
+      answerSafetyTimer = null;
+      if (reqId !== latestRequestId || contextInvalidated) return;
+      const error = "Request timed out (16s) — check server logs or retry";
+      console.warn("[Vicio] <- ANSWER", { reqId, ok: false, error, count: 0 });
+      overlay?.error(error);
+    }, ANSWER_SAFETY_TIMEOUT_MS);
+
+    const payload = {
+      game: gameId,
+      family: gameFamily,
+      direction: gameDirection,
+      rareBias: true,
+      limit: 12,
+      prompt,
+    };
+
+    try {
+      if (!isContextValid()) {
+        handleInvalidContext();
+        return;
+      }
+      chrome.runtime.sendMessage({ type: "ANSWER", payload }, (response) => {
+        if (reqId !== latestRequestId || contextInvalidated) {
+          console.log("[Vicio] <- ANSWER (stale ignored)", { reqId, latestRequestId });
+          return;
+        }
+        clearAnswerSafetyTimer();
+
+        if (!isContextValid()) {
+          handleInvalidContext();
+          return;
+        }
+
+        if (chrome.runtime.lastError) {
+          const error = chrome.runtime.lastError.message || "Extension messaging error";
+          if (isInvalidContextError(error)) {
+            handleInvalidContext();
+            return;
+          }
+          console.warn("[Vicio] <- ANSWER", { reqId, ok: false, error, count: 0 });
+          overlay?.error(error);
+          return;
+        }
+
+        if (!response?.ok || !response.data?.best) {
+          const prefix = response?.status ? `Backend ${response.status}: ` : "";
+          const error = `${prefix}${response?.error || "Backend offline"}`;
+          console.warn("[Vicio] <- ANSWER", { reqId, ok: false, error, count: 0 });
+          overlay?.error(error);
+          return;
+        }
+
+        const { best, backups, cached, timingMs } = response.data;
+        const items = [best, ...(Array.isArray(backups) ? backups : [])].filter(Boolean);
+        for (const item of items) {
+          const norm = normalizeAnswerText(item.answer);
+          if (norm && !candidateMeta.has(norm)) candidateMeta.set(norm, item);
+        }
+        console.log("[Vicio] <- ANSWER", {
+          reqId,
+          ok: true,
+          error: null,
+          count: items.length,
+          cached: Boolean(cached),
+          ms: timingMs?.total ?? null,
+        });
+        overlay?.show(items, { cached, timingMs, prompt });
+      });
+    } catch (err) {
+      if (isInvalidContextError(err)) {
+        handleInvalidContext();
+        return;
+      }
+      if (reqId !== latestRequestId) return;
+      clearAnswerSafetyTimer();
+      const error = err?.message || "Extension messaging error";
+      console.warn("[Vicio] <- ANSWER", { reqId, ok: false, error, count: 0 });
+      overlay?.error(error);
+    }
+  }
+
+  overlay?.onManualPrompt((text) => {
+    const prompt = { index: null, total: null, text };
+    console.log("[Vicio] manual prompt", prompt);
+    overlay.setPrompt(prompt);
+    requestAnswer(prompt, { force: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Reject watcher — passive logging & outcome ingest via adapter.readReject().
+  // ---------------------------------------------------------------------------
+  let lastRejectEl = null;
+  let lastRejectHadShake = false;
+  let lastRejectKey = null;
   let rejectInterval = null;
 
   function startRejectInterval() {
-    if (rejectInterval) return; // already running
+    if (rejectInterval) return;
     rejectInterval = setInterval(checkReject, 250);
   }
 
@@ -71,63 +300,79 @@
   }
 
   function checkReject() {
+    if (!isContextValid()) {
+      handleInvalidContext();
+      return;
+    }
     if (adapter.getPhase() !== "answering") {
       stopRejectInterval();
       return;
     }
+
+    // Use shake-aware node tracking for adapters with .ds-reject-like nodes,
+    // and normalized text deduplication for generic heuristic adapters.
     const el = document.querySelector(".ds-reject");
-    if (!el) {
-      // Element gone — reset so the next appearance fires again.
-      lastRejectEl = null;
-      lastRejectHadShake = false;
+    if (el) {
+      const hasShake = el.classList.contains("ds-reject-shake");
+      if (el !== lastRejectEl || (!lastRejectHadShake && hasShake)) {
+        lastRejectEl = el;
+        lastRejectHadShake = hasShake;
+        const rejectInfo = adapter.readReject();
+        console.log("[Vicio] reject", rejectInfo);
+        if (rejectInfo?.answer) emitOutcome("rejected", rejectInfo.answer);
+      }
+      lastRejectHadShake = hasShake;
       return;
     }
 
-    const hasShake = el.classList.contains("ds-reject-shake");
-
-    // Fire if: different element, OR same element but shake class was re-applied
-    // (meaning the game injected a new reject on the same node).
-    if (el !== lastRejectEl || (!lastRejectHadShake && hasShake)) {
-      lastRejectEl = el;
-      lastRejectHadShake = hasShake;
-      console.log("[Vicio] reject", adapter.readReject());
+    lastRejectEl = null;
+    lastRejectHadShake = false;
+    const rejectInfo = adapter.readReject();
+    if (!rejectInfo) {
+      lastRejectKey = null;
+      return;
     }
-
-    // Track whether the shake class is currently present so the next tick can
-    // detect a re-application (shake removed then re-added → new reject).
-    lastRejectHadShake = hasShake;
+    const rKey = `${rejectInfo.answer ?? ""}|${rejectInfo.reason ?? ""}`;
+    if (rKey !== lastRejectKey) {
+      lastRejectKey = rKey;
+      console.log("[Vicio] reject", rejectInfo);
+      if (rejectInfo.answer) emitOutcome("rejected", rejectInfo.answer);
+    }
   }
 
   // ---------------------------------------------------------------------------
   // 4. Main tick — called (debounced) on every MutationObserver callback.
   // ---------------------------------------------------------------------------
   let debounceTimer = null;
+  let observingBody = false;
 
   function handleMutation() {
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(tick, 50);
+    debounceTimer = setTimeout(tick, observingBody ? 150 : 50);
   }
 
   function tick() {
+    if (!isContextValid()) {
+      handleInvalidContext();
+      return;
+    }
     const phase = adapter.getPhase();
 
-    // --- Log every new phase value (including unknown / "preview"). ---
     if (phase !== lastPhase) {
       lastPhase = phase;
       console.log("[Vicio] phase:", phase);
 
-      // Reset per-prompt answer-phase state whenever we re-enter "answering".
       if (phase === "answering") {
         lastCorrection = null;
         lastRejectEl = null;
         lastRejectHadShake = false;
+        lastRejectKey = null;
       }
     }
 
-    // "preview" is a known but passive phase — log it, do nothing else.
+    // "preview" is a known passive phase — log only.
     if (phase === "preview") return;
 
-    // --- Answering phase. ---
     if (phase === "answering") {
       startRejectInterval();
 
@@ -137,10 +382,11 @@
         if (key !== lastPromptKey) {
           lastPromptKey = key;
           console.log("[Vicio] new prompt", prompt, "timer:", adapter.readTimer());
+          overlay?.setPrompt(prompt);
+          requestAnswer(prompt);
         }
       }
 
-      // Correction from #answer-correction live region.
       const correction = adapter.readCorrection();
       if (correction && correction !== lastCorrection) {
         lastCorrection = correction;
@@ -150,112 +396,134 @@
       stopRejectInterval();
     }
 
-    // --- Feedback phase. ---
     if (phase === "feedback") {
       const progress = adapter.readProgress();
       const currentIndex = progress ? progress.index : null;
       const kind = adapter.getFeedbackKind();
 
       if (kind === "pending") {
-        // Log once per prompt index — this may be a timeout or a brief transition frame.
         if (currentIndex !== lastPendingIndex) {
           lastPendingIndex = currentIndex;
-          const sadMascot = !!document.querySelector(".ds-mascot img.sad");
+          const sadMascot = adapter.isPendingSad ? adapter.isPendingSad() : false;
           console.log("[Vicio] feedback pending", { sad: sadMascot });
         }
-        // Do not fire the result event in pending state.
         return;
       }
 
-      // "landed" or "miss" — fire the result event once per prompt index.
       if (currentIndex !== lastResultIndex) {
         const result = adapter.readResult();
         if (result) {
           lastResultIndex = currentIndex;
           console.log("[Vicio] result", result);
+
+          if (result.accepted) {
+            emitOutcome("landed", result.answerShown, {
+              tier: result.tier && result.tier !== "miss" ? result.tier : undefined,
+              points: result.points,
+            });
+          } else if (result.timedOut) {
+            emitOutcome("timed_out", result.answerShown || "—", { points: 0 });
+          } else {
+            emitOutcome("missed", result.answerShown, { points: 0 });
+          }
+
+          // Keep the last prompt + answers visible (dimmed) until the next prompt.
+          overlay?.dim(true);
         }
       }
     }
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Attach the main MutationObserver to .ds-root.
-  //    Observes: childList + subtree + data-phase attribute only.
-  //    Intentionally excludes attributes broadly and characterData — the game
-  //    animates inline styles every frame; broad attribute watching would flood.
+  // 5. Attach the main MutationObserver to the adapter root (or document.body).
   // ---------------------------------------------------------------------------
   let mainObserver = null;
 
-  function attachMainObserver(dsRoot) {
+  function getAdapterRoot() {
+    return typeof adapter.getRoot === "function" ? adapter.getRoot() : document.body;
+  }
+
+  function attachMainObserver(rootEl) {
     if (mainObserver) mainObserver.disconnect();
+    observingBody = rootEl === document.body;
 
     mainObserver = new MutationObserver((mutations) => {
-      // If .ds-root itself was removed and replaced, start over.
-      for (const m of mutations) {
-        for (const removed of m.removedNodes) {
-          if (removed === dsRoot || removed.contains?.(dsRoot)) {
-            mainObserver.disconnect();
-            stopRejectInterval();
-            waitForRoot();
-            return;
+      if (!isContextValid()) {
+        handleInvalidContext();
+        return;
+      }
+      if (!observingBody) {
+        for (const m of mutations) {
+          for (const removed of m.removedNodes) {
+            if (removed === rootEl || removed.contains?.(rootEl)) {
+              mainObserver.disconnect();
+              stopRejectInterval();
+              waitForRoot();
+              return;
+            }
           }
         }
       }
       handleMutation();
     });
 
-    mainObserver.observe(dsRoot, {
-      childList:       true,
-      subtree:         true,
-      attributes:      true,
-      attributeFilter: ["data-phase"],
-      characterData:   false,
-    });
+    const opts = observingBody
+      ? { childList: true, subtree: true, characterData: true }
+      : {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-phase"],
+          characterData: false,
+        };
 
-    // Run immediately in case we attached mid-game.
+    mainObserver.observe(rootEl, opts);
     tick();
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Wait for .ds-root to appear (Next.js SPA; may not exist at document_idle).
+  // 6. Wait for the adapter root element to mount (Next.js / SPA safe).
   // ---------------------------------------------------------------------------
   function waitForRoot() {
-    const existing = document.querySelector(".ds-root");
+    const existing = getAdapterRoot();
     if (existing) {
       attachMainObserver(existing);
       return;
     }
 
     const bodyObserver = new MutationObserver(() => {
-      const dsRoot = document.querySelector(".ds-root");
-      if (dsRoot) {
+      if (!isContextValid()) {
+        handleInvalidContext();
+        return;
+      }
+      const rootEl = getAdapterRoot();
+      if (rootEl) {
         bodyObserver.disconnect();
-        attachMainObserver(dsRoot);
+        activeBodyObserver = null;
+        attachMainObserver(rootEl);
       }
     });
+    activeBodyObserver = bodyObserver;
 
     if (document.body) {
       bodyObserver.observe(document.body, { childList: true, subtree: true });
     } else {
       document.addEventListener("DOMContentLoaded", () => {
-        const dsRoot = document.querySelector(".ds-root");
-        if (dsRoot) {
-          attachMainObserver(dsRoot);
-        } else {
+        const rootEl = getAdapterRoot();
+        if (rootEl) {
+          attachMainObserver(rootEl);
+        } else if (document.body) {
           bodyObserver.observe(document.body, { childList: true, subtree: true });
         }
       }, { once: true });
     }
 
-    // Give up after 15 s — some Krillion modes may not use .ds-root at all.
     setTimeout(() => {
-      if (!document.querySelector(".ds-root")) {
-        bodyObserver.disconnect();
-        console.log("[Vicio] no .ds-root on", location.pathname);
+      if (!getAdapterRoot()) {
+        console.log("[Vicio] no root element yet on", location.pathname, "(still watching)");
       }
     }, 15_000);
   }
 
-  console.log("[Vicio] content script loaded — adapter:", adapter.id);
   waitForRoot();
 })();

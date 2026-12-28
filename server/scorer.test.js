@@ -142,3 +142,49 @@ test("VALIDITY_PRIOR scales pEffective and preserves raw pAccepted across all ti
     Math.abs(guarded.expected - guarded.pEffective * 30 * ALIAS_GUARD.penalty) < 1e-12
   );
 });
+
+test("rareBias elevates valid deepcut picks while blocking low-confidence hallucinations and guarded aliases", () => {
+  const ranked = rankCandidates(
+    [
+      { answer: "Komodo dragon", pAccepted: 1.0, familiarity: 9 }, // plankton
+      { answer: "Gila monster", pAccepted: 0.9, familiarity: 4 },  // rare
+      { answer: "Thorny devil", pAccepted: 0.8, familiarity: 2 },  // deepcut, valid
+      { answer: "Madeup dragonz", pAccepted: 0.3, familiarity: 1 }, // deepcut, low confidence (no boost)
+      { answer: "gators", pAccepted: 0.9, familiarity: 2 },         // guarded near-alias
+    ],
+    {
+      rareBias: true,
+      commonAnswers: [{ name: "alligator", aliases: ["gator"] }],
+    }
+  );
+
+  // Valid deepcut wins #1 with rareBias; honest EV remains uninflated.
+  assert.equal(ranked[0].candidate, "Thorny devil");
+  assert.equal(ranked[0].tier, "deepcut");
+  assert.ok(ranked[0].rarityWeight > 1);
+  assert.ok(ranked[0].rankScore > ranked[1].rankScore);
+  assert.ok(Math.abs(ranked[0].expected - 0.8 * VALIDITY_PRIOR.deepcut * 85) < 1e-12);
+
+  // Low-confidence deepcut gets NO boost (rarityWeight === 1).
+  const sketchy = ranked.find((r) => r.candidate === "Madeup dragonz");
+  assert.equal(sketchy.rarityWeight, 1);
+
+  // Alias-guarded near-duplicate stays penalized below valid rare/deepcut picks.
+  const guarded = ranked.find((r) => r.candidate === "gators");
+  assert.equal(guarded.guardFactor, ALIAS_GUARD.penalty);
+  assert.ok(ranked.indexOf(guarded) > 1);
+});
+
+test("rankCandidates handles expanded 12+ candidate sets cleanly", () => {
+  const input = Array.from({ length: 18 }, (_, i) => ({
+    answer: `Rare Species ${i + 1}`,
+    pAccepted: 0.85,
+    familiarity: i < 10 ? 2 : i < 14 ? 5 : 7,
+  }));
+  const ranked = rankCandidates(input, { rareBias: true });
+  assert.equal(ranked.length, 18);
+  assert.equal(ranked[0].tier, "deepcut");
+  assert.equal(ranked[9].tier, "deepcut");
+  assert.equal(ranked[10].tier, "rare");
+  assert.equal(ranked[17].tier, "schooler");
+});
