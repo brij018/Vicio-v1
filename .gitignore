@@ -1,3 +1,5 @@
 node_modules/
 .env
 *.db
+data/count_1w.txt
+data/vicio.db
