@@ -1,4 +1,4 @@
-// Unit tests for candidates.js: cache-key family separation and mun-trivia steering.
+// Unit tests for candidates.js & degraded /answer fallback: v4 steering, backoff failover, and HTTP 200 fallback.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -8,22 +8,33 @@ import {
   buildUserMessage,
   resolveModelChain,
   generate,
+  generateWithMeta,
 } from "./candidates.js";
+import { app } from "./index.js";
 
-test("cacheKey isolates games with different families for identical prompts", () => {
+test("PROMPT_VERSION is v4 and cacheKey isolates games by family", () => {
+  assert.equal(PROMPT_VERSION, "v4");
   const k1 = cacheKey("rarity-trivia", "Name a treaty?");
   const k2 = cacheKey("mun-trivia", "Name a treaty?");
-  assert.equal(k1, `${PROMPT_VERSION}|rarity-trivia|name a treaty`);
-  assert.equal(k2, `${PROMPT_VERSION}|mun-trivia|name a treaty`);
+  assert.equal(k1, "v4|rarity-trivia|name a treaty");
+  assert.equal(k2, "v4|mun-trivia|name a treaty");
   assert.notEqual(k1, k2);
 });
 
-test("buildUserMessage steers mun-trivia toward UN/MUN terminology", () => {
+test("buildUserMessage steers v4 families (mun-trivia, rarity-trivia, geo-trivia)", () => {
   const munMsg = buildUserMessage("Name a UN treaty", "mun-trivia");
-  const generalMsg = buildUserMessage("Name a living reptile", "rarity-trivia");
+  const geoMsg = buildUserMessage("Name a strait", "geo-trivia");
+  const rareMsg = buildUserMessage("Name a pasta sauce", "rarity-trivia");
+
+  assert.match(munMsg, /Give 24 different valid answers/);
+  assert.match(munMsg, /MUNillion/i);
   assert.match(munMsg, /United Nations/i);
-  assert.match(munMsg, /Model UN/i);
-  assert.doesNotMatch(generalMsg, /Model UN/i);
+
+  assert.match(geoMsg, /territories/i);
+  assert.match(geoMsg, /dependencies/i);
+
+  assert.match(rareMsg, /concise, canonical singular or proper names/i);
+  assert.doesNotMatch(rareMsg, /MUNillion/i);
 });
 
 test("resolveModelChain deduplicates primary against fallbacks", () => {
@@ -37,13 +48,14 @@ test("resolveModelChain deduplicates primary against fallbacks", () => {
   );
 });
 
-test("generate fails over immediately on primary HTTP 503 to fallback 200", async () => {
+test("generateWithMeta applies backoff on HTTP 503, fails over to 200, and strips refusal text", async () => {
   const origFetch = globalThis.fetch;
   const origKey = process.env.GEMINI_API_KEY;
   const origModel = process.env.GEMINI_MODEL;
   const origFallbacks = process.env.GEMINI_FALLBACK_MODELS;
 
   const calledUrls = [];
+  const sleeps = [];
   process.env.GEMINI_API_KEY = "test-key";
   process.env.GEMINI_MODEL = "gemini-3.5-flash-lite";
   process.env.GEMINI_FALLBACK_MODELS = "gemini-2.5-flash-lite,gemini-2.5-flash";
@@ -65,6 +77,7 @@ test("generate fails over immediately on primary HTTP 503 to fallback 200", asyn
               parts: [
                 {
                   text: JSON.stringify([
+                    { answer: "I cannot provide obscure answers", pAccepted: 0.9, familiarity: 2 },
                     { answer: "Puttanesca", pAccepted: 0.9, familiarity: 4 },
                     { answer: "Amatriciana", pAccepted: 0.85, familiarity: 3 },
                   ]),
@@ -83,15 +96,111 @@ test("generate fails over immediately on primary HTTP 503 to fallback 200", asyn
   };
 
   try {
-    const out = await generate("Name a pasta sauce", { family: "rarity-trivia" });
+    const out = await generateWithMeta("Name a pasta sauce", {
+      family: "rarity-trivia",
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
     assert.equal(calledUrls.length, 2);
-    assert.match(calledUrls[0], /gemini-3\.5-flash-lite:generateContent/);
-    assert.match(calledUrls[1], /gemini-2\.5-flash-lite:generateContent/);
-    assert.equal(out.length, 2);
-    assert.equal(out[0].answer, "Puttanesca");
-    assert.equal(out[1].answer, "Amatriciana");
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 180);
+    assert.equal(out.model, "gemini-2.5-flash-lite");
+    assert.equal(out.candidates.length, 2); // refusal string stripped
+    assert.equal(out.candidates[0].answer, "Puttanesca");
+    assert.equal(out.candidates[1].answer, "Amatriciana");
   } finally {
     globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origKey;
+    if (origModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = origModel;
+    if (origFallbacks === undefined) delete process.env.GEMINI_FALLBACK_MODELS;
+    else process.env.GEMINI_FALLBACK_MODELS = origFallbacks;
+  }
+});
+
+test("generateWithMeta returns descriptive 503 error when all models fail", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_API_KEY;
+  const origModel = process.env.GEMINI_MODEL;
+  const origFallbacks = process.env.GEMINI_FALLBACK_MODELS;
+
+  process.env.GEMINI_API_KEY = "test-key";
+  process.env.GEMINI_MODEL = "model-a";
+  process.env.GEMINI_FALLBACK_MODELS = "model-b";
+
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ error: { message: "Overloaded" } }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  try {
+    const res = await generateWithMeta("Name a living reptile", {
+      family: "rarity-trivia",
+      sleepFn: async () => {},
+    });
+    assert.equal(res.candidates.length, 0);
+    assert.equal(res.status, 503);
+    assert.match(res.error, /All Gemini models unavailable \(503\)/);
+    assert.match(res.error, /model-a: 503/);
+    assert.match(res.error, /model-b: 503/);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origKey;
+    if (origModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = origModel;
+    if (origFallbacks === undefined) delete process.env.GEMINI_FALLBACK_MODELS;
+    else process.env.GEMINI_FALLBACK_MODELS = origFallbacks;
+  }
+});
+
+test("POST /answer returns HTTP 200 degraded fallback (not 502) when all Gemini models fail", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_API_KEY;
+  const origModel = process.env.GEMINI_MODEL;
+  const origFallbacks = process.env.GEMINI_FALLBACK_MODELS;
+
+  process.env.GEMINI_API_KEY = "test-key";
+  process.env.GEMINI_MODEL = "down-model-1";
+  process.env.GEMINI_FALLBACK_MODELS = "down-model-2";
+
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const { port } = server.address();
+
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("http://127.0.0.1:")) {
+      return origFetch(url, init);
+    }
+    return new Response(JSON.stringify({ error: { message: "Overloaded" } }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        game: "cosmillion",
+        family: "rarity-trivia",
+        prompt: { text: "Name a pasta sauce unique v4 fallback check" },
+      }),
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(data.degraded, true);
+    assert.equal(data.warning, "LLM overloaded — showing fallback suggestions");
+    assert.equal(data.cached, false);
+    assert.ok(data.best?.answer);
+    assert.ok(Array.isArray(data.backups) && data.backups.length >= 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    await new Promise((resolve) => server.close(resolve));
     if (origKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = origKey;
     if (origModel === undefined) delete process.env.GEMINI_MODEL;

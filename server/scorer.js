@@ -8,6 +8,7 @@ import {
   TIER_RANK_THRESHOLDS,
   VALIDITY_PRIOR,
   RARITY_BIAS_MULTIPLIERS,
+  FAMILY_RANK_PROFILES,
   ALIAS_GUARD,
 } from "./config.js";
 
@@ -124,14 +125,41 @@ export function aliasGuardFactor(candidate, commonAnswers = []) {
   return 1;
 }
 
+function normalizeForDiversity(text) {
+  return String(text ?? "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\b(the|a|an)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isNearSynonym(a, b) {
+  const na = normalizeForDiversity(a);
+  const nb = normalizeForDiversity(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  // Treat simple singular/plural variants ("tortoise" / "tortoises") as duplicates.
+  if (na + "s" === nb || nb + "s" === na || na + "es" === nb || nb + "es" === na) {
+    return true;
+  }
+  // Ignore items that differ only by trailing numeric IDs (e.g. "Rare Species 1" vs "Rare Species 2").
+  if (/\d/.test(na) && /\d/.test(nb) && na.replace(/\d+/g, "").trim() === nb.replace(/\d+/g, "").trim()) {
+    return false;
+  }
+  return distance(na, nb) <= 2 && Math.min(na.length, nb.length) >= 4;
+}
+
 /**
  * Compute the expected score for a candidate answer.
  * @param {string} candidate
- * @param {{ pAccepted: number, direction?: "rare" | "common", commonAnswers?: Array<{ name: string, aliases?: string[] }>, familiarity?: number, rareBias?: boolean }} opts
+ * @param {{ pAccepted: number, direction?: "rare" | "common", family?: string, commonAnswers?: Array<{ name: string, aliases?: string[] }>, familiarity?: number, rareBias?: boolean }} opts
  */
 export function expectedScore(
   candidate,
-  { pAccepted, direction = "rare", commonAnswers = [], familiarity, rareBias = false } = {}
+  { pAccepted, direction = "rare", family = "rarity-trivia", commonAnswers = [], familiarity, rareBias = false } = {}
 ) {
   const { tier: freqTier, unknown } = tierFor(candidate, direction);
   const useFamiliarity =
@@ -152,10 +180,14 @@ export function expectedScore(
   const pEffective = baseP * prior;
   const expected = pEffective * points * guardFactor;
 
+  const profile = FAMILY_RANK_PROFILES[family];
+  const minConf = profile?.minConfidenceForBoost ?? 0.45;
+  const multipliers = profile?.multipliers ?? RARITY_BIAS_MULTIPLIERS;
+
   // Apply ultra-rare ranking bias only to sufficiently confident answers so hallucinations don't win.
   const rarityWeight =
-    rareBias && direction === "rare" && pAccepted >= 0.5
-      ? (RARITY_BIAS_MULTIPLIERS[tier] ?? 1)
+    rareBias && direction === "rare" && pAccepted >= minConf
+      ? (multipliers[tier] ?? 1)
       : 1;
   const rankScore = expected * rarityWeight;
 
@@ -175,12 +207,13 @@ export function expectedScore(
 }
 
 /**
- * Score and sort a list of candidate objects descending by rankScore (or expected when rareBias is off).
+ * Score and sort candidate objects descending by rankScore (or expected when rareBias is off).
+ * Applies a deterministic diversity guard so #1-#3 aren't near-identical synonyms/plurals.
  * @param {Array<{ answer: string, pAccepted: number, familiarity?: number }>} list
- * @param {{ direction?: "rare" | "common", commonAnswers?: Array<{ name: string, aliases?: string[] }>, rareBias?: boolean }} [opts]
+ * @param {{ direction?: "rare" | "common", family?: string, commonAnswers?: Array<{ name: string, aliases?: string[] }>, rareBias?: boolean, diversify?: boolean }} [opts]
  */
 export function rankCandidates(list, opts = {}) {
-  return list
+  const scored = list
     .map((item) =>
       expectedScore(item.answer, {
         ...opts,
@@ -189,4 +222,21 @@ export function rankCandidates(list, opts = {}) {
       })
     )
     .sort((a, b) => b.rankScore - a.rankScore || b.expected - a.expected);
+
+  if (opts.diversify === false || scored.length <= 3) return scored;
+
+  const top = [];
+  const deferred = [];
+  for (const item of scored) {
+    if (top.length < 3 && top.some((picked) => isNearSynonym(picked.candidate, item.candidate))) {
+      deferred.push(item);
+      continue;
+    }
+    if (top.length < 3) {
+      top.push(item);
+    } else {
+      deferred.push(item);
+    }
+  }
+  return [...top, ...deferred];
 }

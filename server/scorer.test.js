@@ -188,3 +188,21 @@ test("rankCandidates handles expanded 12+ candidate sets cleanly", () => {
   assert.equal(ranked[10].tier, "rare");
   assert.equal(ranked[17].tier, "schooler");
 });
+
+test("rankCandidates diversity guard keeps near-duplicate plurals out of top 3", () => {
+  const ranked = rankCandidates(
+    [
+      { answer: "Gharial", pAccepted: 0.9, familiarity: 2 },
+      { answer: "Gharials", pAccepted: 0.89, familiarity: 2 },
+      { answer: "Tuatara", pAccepted: 0.86, familiarity: 2 },
+      { answer: "Basilisk", pAccepted: 0.84, familiarity: 3 },
+    ],
+    { rareBias: true, family: "rarity-trivia" }
+  );
+
+  const top3 = ranked.slice(0, 3).map((r) => r.candidate);
+  assert.ok(top3.includes("Gharial"));
+  assert.ok(top3.includes("Tuatara"));
+  assert.ok(top3.includes("Basilisk"));
+  assert.equal(ranked[3].candidate, "Gharials");
+});
