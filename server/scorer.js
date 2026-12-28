@@ -1,6 +1,7 @@
 // Scorer: ranks answer candidates by P(accepted) x rarity tier points with alias guard.
 
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { distance } from "fastest-levenshtein";
 import {
@@ -12,21 +13,47 @@ import {
   ALIAS_GUARD,
 } from "./config.js";
 
-const DEFAULT_FREQ_PATH = fileURLToPath(
-  new URL("../data/count_1w.txt", import.meta.url)
-);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const TIERS_RARE = ["plankton", "schooler", "rare", "deepcut"];
 const TIERS_COMMON = [...TIERS_RARE].reverse();
 
+function getFreqCandidates(filePath) {
+  if (filePath) return [filePath];
+  return [
+    process.env.FREQ_FILE,
+    path.join(__dirname, "../data/count_1w.txt"),
+    path.join(__dirname, "data/count_1w.txt"),
+    path.join(process.cwd(), "data/count_1w.txt"),
+  ].filter(Boolean);
+}
+
 /**
  * Load a tab-separated "word\tcount" file (sorted descending) into a Map<word, rank>.
- * @param {string} filePath
+ * Checks candidate paths in order and returns an empty Map if missing.
+ * @param {string} [filePath]
  * @returns {Map<string, number>}
  */
 export function loadFrequencies(filePath) {
   const map = new Map();
-  const raw = fs.readFileSync(filePath, "utf8");
+  const resolvedPath = getFreqCandidates(filePath).find((p) => fs.existsSync(p));
+
+  if (!resolvedPath) {
+    console.warn("[Vicio] count_1w.txt not found — continuing with empty frequency map");
+    return map;
+  }
+
+  let raw;
+  try {
+    raw = fs.readFileSync(resolvedPath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      console.warn("[Vicio] count_1w.txt not found — continuing with empty frequency map");
+      return map;
+    }
+    throw err;
+  }
+
   let rank = 0;
 
   for (const line of raw.split(/\r?\n/)) {
@@ -41,7 +68,7 @@ export function loadFrequencies(filePath) {
   return map;
 }
 
-const frequencies = loadFrequencies(DEFAULT_FREQ_PATH);
+const frequencies = loadFrequencies();
 
 /**
  * Look up the 1-based frequency rank for a single word, or null if absent/multi-word.
