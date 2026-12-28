@@ -6,8 +6,6 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "node --test",
-    "try": "node scripts/try.js",
     "calibrate": "node scripts/calibrate.js"
   },
   "dependencies": {

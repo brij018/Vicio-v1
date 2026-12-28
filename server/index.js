@@ -16,6 +16,7 @@ import {
 import { DEFAULT_ANSWER_LIMIT, MAX_ANSWER_LIMIT } from "./config.js";
 import { getOutcomeSummary, recordOutcome } from "./outcomes.js";
 import { rankCandidates } from "./scorer.js";
+import { solveWordle } from "./wordle.js";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 8000;
@@ -77,6 +78,27 @@ app.post("/answer", async (req, res) => {
       return res
         .status(400)
         .json({ error: "prompt.text must be a non-empty string under 500 chars" });
+    }
+
+    // Deterministic Wordle constraint solver — bypasses Gemini and SQLite trivia cache (<5ms).
+    if (family === "word-puzzle") {
+      const tScore = performance.now();
+      const solved = solveWordle(body.constraints ?? text, { limit });
+      const score = Math.round(performance.now() - tScore);
+      const total = Math.round(performance.now() - tStart);
+      console.log(
+        `[Vicio] ${text} -> ${solved.best?.answer ?? "none"} (pool=${solved.remainingCount}) [wordle] (${total}ms)`
+      );
+      return res.json({
+        best: solved.best,
+        backups: solved.backups,
+        remainingCount: solved.remainingCount,
+        solved: solved.solved,
+        exhausted: solved.exhausted,
+        cached: false,
+        degraded: false,
+        timingMs: { total, llm: 0, score },
+      });
     }
 
     const models = resolveModelChain();

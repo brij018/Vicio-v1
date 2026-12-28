@@ -13,12 +13,15 @@
         "https://gavelling.com/munillion*",
         "https://quizzara.com/*",
         "https://*.quizzara.com/*",
-        "https://playdaily.org/noillirk*"
+        "https://playdaily.org/noillirk*",
+        "https://www.nytimes.com/games/wordle/*",
+        "https://nytimes.com/games/wordle/*"
       ],
       "js": [
         "adapters/generic.js",
         "adapters/munillion.js",
         "adapters/noillirk.js",
+        "adapters/wordle.js",
         "adapters/krillion.js",
         "adapters/cosmillion.js",
         "adapters/quizzara.js",
