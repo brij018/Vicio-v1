@@ -172,7 +172,10 @@
       return;
     }
 
-    const reqKey = `${prompt.index ?? ""}:${normalizePromptText(prompt.text)}`;
+    const reqKey =
+      gameFamily === "word-puzzle"
+        ? normalizePromptText(prompt.text)
+        : `${prompt.index ?? ""}:${normalizePromptText(prompt.text)}`;
     if (!force && reqKey === lastRequestKey) return;
     lastRequestKey = reqKey;
     activePromptText = prompt.text;
@@ -386,9 +389,26 @@
   let debounceTimer = null;
   let observingBody = false;
 
+  let settleTimers = [];
+
+  function scheduleSettleChecks() {
+    for (const id of settleTimers) clearTimeout(id);
+    settleTimers = [
+      setTimeout(() => {
+        if (isContextValid()) tick();
+      }, 400),
+      setTimeout(() => {
+        if (isContextValid()) tick();
+      }, 1100),
+    ];
+  }
+
   function handleMutation() {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(tick, observingBody ? 150 : 50);
+    if (gameFamily === "word-puzzle") {
+      scheduleSettleChecks();
+    }
   }
 
   function tick() {
@@ -418,12 +438,15 @@
 
       const prompt = adapter.readPrompt();
       if (prompt) {
-        const key = `${prompt.index}|${prompt.text}`;
+        const key =
+          gameFamily === "word-puzzle"
+            ? normalizePromptText(prompt.text)
+            : `${prompt.index}|${prompt.text}`;
         if (key !== lastPromptKey) {
           lastPromptKey = key;
           console.log("[Vicio] new prompt", prompt, "timer:", adapter.readTimer());
           overlay?.setPrompt(prompt);
-          requestAnswer(prompt);
+          requestAnswer(prompt, { force: gameFamily === "word-puzzle" });
         }
       }
 
@@ -526,12 +549,7 @@
           handleInvalidContext();
           return;
         }
-        setTimeout(() => {
-          if (isContextValid()) tick();
-        }, 750);
-        setTimeout(() => {
-          if (isContextValid()) tick();
-        }, 1600);
+        scheduleSettleChecks();
       });
     }
 
@@ -542,7 +560,7 @@
           characterData: true,
           attributes: gameFamily === "word-puzzle" || gameFamily === "word-ladder",
           ...(gameFamily === "word-puzzle" || gameFamily === "word-ladder"
-            ? { attributeFilter: ["data-state", "aria-label", "class", "data-word"] }
+            ? { attributeFilter: ["data-state", "data-status", "aria-label", "class", "data-word"] }
             : {}),
         }
       : {

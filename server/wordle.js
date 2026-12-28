@@ -93,8 +93,7 @@ export function matchesConstraints(word, constraints) {
 }
 
 /**
- * Parse Wordle constraints from either a structured array or the adapter's prompt text
- * (e.g. "Wordle — 2/6 guesses: CRANE(BYBBB), SLATE(GGYBB)").
+ * Parse Wordle row constraints from a structured array, "GUESS(GYBBB)", or "rows: GUESS=GYBBB,...".
  * @param {string | Array<{ guess: string, pattern: string }>} input
  * @returns {Array<{ guess: string, pattern: string }>}
  */
@@ -110,12 +109,91 @@ export function parseWordleConstraints(input) {
 
   const text = String(input || "");
   const out = [];
-  const re = /\b([A-Za-z]{5})\s*\(\s*([GYBgyb]{5})\s*\)/g;
+  const seen = new Set();
+
+  // Format 1: "rows: CRANE=BYBBB, SLATE=GGYBB"
+  const eqRe = /\b([A-Za-z]{5})\s*=\s*([GYBgyb]{5})\b/g;
   let m;
-  while ((m = re.exec(text)) !== null) {
-    out.push({ guess: m[1].toUpperCase(), pattern: m[2].toUpperCase() });
+  while ((m = eqRe.exec(text)) !== null) {
+    const guess = m[1].toUpperCase();
+    const pattern = m[2].toUpperCase();
+    const k = `${guess}=${pattern}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push({ guess, pattern });
+    }
   }
+
+  // Format 2: "CRANE(BYBBB)"
+  const parenRe = /\b([A-Za-z]{5})\s*\(\s*([GYBgyb]{5})\s*\)/g;
+  while ((m = parenRe.exec(text)) !== null) {
+    const guess = m[1].toUpperCase();
+    const pattern = m[2].toUpperCase();
+    const k = `${guess}=${pattern}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push({ guess, pattern });
+    }
+  }
+
   return out;
+}
+
+/**
+ * Parse optional standalone clues ("green:3=A,4=T | yellow:1=S | absent:C,N,E")
+ * used when explicit row patterns are absent.
+ */
+export function parseExplicitClues(input) {
+  const text = String(input || "");
+  const greens = [];
+  const yellows = [];
+  const absents = [];
+
+  const greenBlock = text.match(/\bgreen\s*:\s*([^|]+)/i);
+  if (greenBlock) {
+    const re = /([1-5])\s*=\s*([A-Za-z])/g;
+    let m;
+    while ((m = re.exec(greenBlock[1])) !== null) {
+      greens.push({ index: Number(m[1]) - 1, ch: m[2].toLowerCase() });
+    }
+  }
+
+  const yellowBlock = text.match(/\byellow\s*:\s*([^|]+)/i);
+  if (yellowBlock) {
+    const re = /([1-5])\s*=\s*([A-Za-z])/g;
+    let m;
+    while ((m = re.exec(yellowBlock[1])) !== null) {
+      yellows.push({ index: Number(m[1]) - 1, ch: m[2].toLowerCase() });
+    }
+  }
+
+  const absentBlock = text.match(/\babsent\s*:\s*([^|]+)/i);
+  if (absentBlock) {
+    const re = /\b([A-Za-z])\b/g;
+    let m;
+    while ((m = re.exec(absentBlock[1])) !== null) {
+      absents.push(m[1].toLowerCase());
+    }
+  }
+
+  return { greens, yellows, absents };
+}
+
+function matchesExplicitClues(word, clues) {
+  for (const g of clues.greens) {
+    if (word[g.index] !== g.ch) return false;
+  }
+  for (const y of clues.yellows) {
+    if (!word.includes(y.ch) || word[y.index] === y.ch) return false;
+  }
+  const required = new Set([
+    ...clues.greens.map((g) => g.ch),
+    ...clues.yellows.map((y) => y.ch),
+  ]);
+  for (const ch of clues.absents) {
+    if (!required.has(ch) && word.includes(ch)) return false;
+  }
+  return true;
 }
 
 function scoreByLetterFrequency(candidates) {
@@ -198,6 +276,11 @@ function toVicioItem(word, idx, totalPool, scoreVal, maxScore) {
 export function solveWordle(input, { limit = 12, pool = WORD_POOL } = {}) {
   const safeLimit = Math.max(1, Math.min(20, Math.floor(Number(limit) || 12)));
   const constraints = parseWordleConstraints(input);
+  const explicitClues = typeof input === "string" ? parseExplicitClues(input) : { greens: [], yellows: [], absents: [] };
+  const hasExplicitClues =
+    explicitClues.greens.length > 0 ||
+    explicitClues.yellows.length > 0 ||
+    explicitClues.absents.length > 0;
 
   // Solved check
   const solvedEntry = constraints.find((c) => c.pattern === "GGGGG");
@@ -220,8 +303,8 @@ export function solveWordle(input, { limit = 12, pool = WORD_POOL } = {}) {
     };
   }
 
-  // Opening move — return curated high-information starters instantly.
-  if (constraints.length === 0) {
+  // Opening move — return curated high-information starters ONLY when zero clues exist.
+  if (constraints.length === 0 && !hasExplicitClues) {
     const items = OPENERS.slice(0, safeLimit).map((w, idx) => ({
       answer: w,
       tier: idx === 0 ? "best" : "candidate",
@@ -240,7 +323,13 @@ export function solveWordle(input, { limit = 12, pool = WORD_POOL } = {}) {
     };
   }
 
-  const remaining = pool.filter((w) => matchesConstraints(w, constraints));
+  const remaining = pool.filter((w) => {
+    if (constraints.length > 0 && !matchesConstraints(w, constraints)) return false;
+    if (constraints.length === 0 && hasExplicitClues && !matchesExplicitClues(w, explicitClues)) {
+      return false;
+    }
+    return true;
+  });
   const exhausted = constraints.length >= 6;
 
   if (remaining.length === 0) {
