@@ -206,3 +206,22 @@ test("rankCandidates diversity guard keeps near-duplicate plurals out of top 3",
   assert.ok(top3.includes("Basilisk"));
   assert.equal(ranked[3].candidate, "Gharials");
 });
+
+test("direction 'common' disables rareBias boost and ranks obvious crowd answers #1 with high prior", () => {
+  const ranked = rankCandidates(
+    [
+      { answer: "Tuatara", pAccepted: 0.9, familiarity: 1 },
+      { answer: "Water", pAccepted: 0.95, familiarity: 10 },
+      { answer: "Keys", pAccepted: 0.92, familiarity: 10 },
+    ],
+    { direction: "common", rareBias: true, family: "common-survey" }
+  );
+
+  // Even when rareBias:true is passed, direction:"common" disables it.
+  assert.equal(ranked[0].candidate, "Water");
+  assert.equal(ranked[0].rarityWeight, 1);
+  assert.equal(ranked[0].tier, "deepcut"); // top slot in common mode = 85 pts
+  assert.ok(Math.abs(ranked[0].pEffective - 0.95 * VALIDITY_PRIOR.plankton) < 1e-12); // high 0.95 prior
+  assert.equal(ranked[2].candidate, "Tuatara");
+  assert.equal(ranked[2].tier, "plankton"); // bottom slot in common mode = 10 pts
+});

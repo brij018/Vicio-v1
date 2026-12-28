@@ -59,7 +59,10 @@ app.post("/answer", async (req, res) => {
       typeof body.family === "string" && body.family.trim()
         ? body.family.trim()
         : "rarity-trivia";
-    const direction = body.direction === "common" ? "common" : "rare";
+    const direction =
+      body.direction === "common" || (body.direction === undefined && family === "common-survey")
+        ? "common"
+        : "rare";
     const rareBias = body.rareBias !== false && direction === "rare";
     const rawLimit = body.limit ?? req.query.limit ?? DEFAULT_ANSWER_LIMIT;
     const parsedLimit = Number(rawLimit);
@@ -77,7 +80,7 @@ app.post("/answer", async (req, res) => {
     }
 
     const models = resolveModelChain();
-    const key = cacheKey(family, text);
+    const key = cacheKey(family, text, direction);
     const hit = cacheGet(key);
     if (hit) {
       const total = Math.round(performance.now() - tStart);

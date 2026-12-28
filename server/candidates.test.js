@@ -12,19 +12,26 @@ import {
 } from "./candidates.js";
 import { app } from "./index.js";
 
-test("PROMPT_VERSION is v4 and cacheKey isolates games by family", () => {
+test("PROMPT_VERSION is v4 and cacheKey isolates games by family and direction", () => {
   assert.equal(PROMPT_VERSION, "v4");
   const k1 = cacheKey("rarity-trivia", "Name a treaty?");
   const k2 = cacheKey("mun-trivia", "Name a treaty?");
+  const k3 = cacheKey("common-survey", "Name a treaty?", "common");
+  const k4 = cacheKey("rarity-trivia", "Name a treaty?", "common");
   assert.equal(k1, "v4|rarity-trivia|name a treaty");
   assert.equal(k2, "v4|mun-trivia|name a treaty");
+  assert.equal(k3, "v4|common-survey|name a treaty|common");
+  assert.equal(k4, "v4|rarity-trivia|name a treaty|common");
   assert.notEqual(k1, k2);
+  assert.notEqual(k1, k4);
+  assert.notEqual(k3, k4);
 });
 
-test("buildUserMessage steers v4 families (mun-trivia, rarity-trivia, geo-trivia)", () => {
+test("buildUserMessage steers v4 families (mun-trivia, rarity-trivia, geo-trivia, common-survey)", () => {
   const munMsg = buildUserMessage("Name a UN treaty", "mun-trivia");
   const geoMsg = buildUserMessage("Name a strait", "geo-trivia");
   const rareMsg = buildUserMessage("Name a pasta sauce", "rarity-trivia");
+  const commonMsg = buildUserMessage("Name something in your pocket", "common-survey");
 
   assert.match(munMsg, /Give 24 different valid answers/);
   assert.match(munMsg, /MUNillion/i);
@@ -35,6 +42,10 @@ test("buildUserMessage steers v4 families (mun-trivia, rarity-trivia, geo-trivia
 
   assert.match(rareMsg, /concise, canonical singular or proper names/i);
   assert.doesNotMatch(rareMsg, /MUNillion/i);
+
+  assert.match(commonMsg, /Noillirk/i);
+  assert.match(commonMsg, /MOST COMMON answers score highest/i);
+  assert.match(commonMsg, /keys/i);
 });
 
 test("resolveModelChain deduplicates primary against fallbacks", () => {

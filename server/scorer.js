@@ -176,7 +176,17 @@ export function expectedScore(
   const guardFactor = aliasGuardFactor(candidate, commonAnswers);
   // Skip the 0.5 unknown-word penalty when familiarity provides an explicit rarity estimate.
   const baseP = unknown && !useFamiliarity ? pAccepted * 0.5 : pAccepted;
-  const prior = VALIDITY_PRIOR[tier] ?? 1;
+  // Reverse the validity prior in "common" direction so common crowd staples stay high-confidence
+  // (the top-scoring slot in common mode is "deepcut" = 85 pts).
+  const prior =
+    direction === "common"
+      ? ({
+          deepcut: VALIDITY_PRIOR.plankton,
+          rare: VALIDITY_PRIOR.schooler,
+          schooler: VALIDITY_PRIOR.rare,
+          plankton: VALIDITY_PRIOR.deepcut,
+        }[tier] ?? 1)
+      : (VALIDITY_PRIOR[tier] ?? 1);
   const pEffective = baseP * prior;
   const expected = pEffective * points * guardFactor;
 

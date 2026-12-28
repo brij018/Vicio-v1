@@ -46,13 +46,16 @@ export function normalize(text) {
 }
 
 /**
- * Build a versioned cache key from game family and prompt text.
+ * Build a versioned cache key isolated by game family, normalized prompt, and direction.
+ * Rare uses the un-suffixed legacy shape for backwards compatibility; common appends "|common".
  * @param {string} family
  * @param {string} text
+ * @param {"rare" | "common"} [direction="rare"]
  * @returns {string}
  */
-export function cacheKey(family, text) {
-  return `${PROMPT_VERSION}|${family}|${normalize(text)}`;
+export function cacheKey(family, text, direction = "rare") {
+  const dirSuffix = direction === "common" ? "|common" : "";
+  return `${PROMPT_VERSION}|${family}|${normalize(text)}${dirSuffix}`;
 }
 
 function clamp(val, min, max) {
@@ -217,6 +220,21 @@ async function runAttempt(url, apiKey, payload, tag, timeoutMs, deadline) {
  * @returns {string}
  */
 export function buildUserMessage(promptText, family = "rarity-trivia") {
+  if (family === "common-survey") {
+    return (
+      `${promptText}\n\n` +
+      "This is a crowd-consensus survey game (like Family Feud / Noillirk) where the MOST COMMON answers score highest. " +
+      "Give 24 different valid answers, strongly prioritizing short, generic, first-instinct everyday answers that the " +
+      "largest share of people type immediately (e.g. 'keys' over 'car keys', 'dog' over 'golden retriever'). " +
+      "Rank from universally obvious (familiarity 9-10) down to moderately common (familiarity 5-8). " +
+      "Avoid obscure deep cuts and near-synonym duplicates. " +
+      "For each item return: answer (short canonical noun/phrase), " +
+      "pAccepted (0 to 1, how sure you are it ranks high in a crowd survey), " +
+      "familiarity (1 to 10, where 10 means almost everyone would type it first). " +
+      "Check EVERY condition in the prompt for each answer; never invent answers or return refusal/meta text."
+    );
+  }
+
   let familyHint = "";
   if (family === "mun-trivia") {
     familyHint =
@@ -257,6 +275,30 @@ export function buildUserMessage(promptText, family = "rarity-trivia") {
  */
 export function getFallbackCandidates(promptText, family = "rarity-trivia") {
   const p = normalize(promptText);
+
+  if (family === "common-survey") {
+    if (/\b(pasta|sauce)\b/.test(p)) {
+      return [
+        { answer: "Marinara", pAccepted: 0.96, familiarity: 10 },
+        { answer: "Alfredo", pAccepted: 0.95, familiarity: 9 },
+        { answer: "Bolognese", pAccepted: 0.94, familiarity: 9 },
+        { answer: "Pesto", pAccepted: 0.93, familiarity: 8 },
+      ];
+    }
+    if (/\b(score|sport)\b/.test(p)) {
+      return [
+        { answer: "Goal", pAccepted: 0.98, familiarity: 10 },
+        { answer: "Touchdown", pAccepted: 0.96, familiarity: 9 },
+        { answer: "Home run", pAccepted: 0.94, familiarity: 9 },
+        { answer: "Basket", pAccepted: 0.90, familiarity: 8 },
+      ];
+    }
+    return [
+      { answer: "Water", pAccepted: 0.65, familiarity: 9 },
+      { answer: "Phone", pAccepted: 0.60, familiarity: 9 },
+      { answer: "Keys", pAccepted: 0.60, familiarity: 9 },
+    ];
+  }
 
   if (family === "mun-trivia") {
     return [
