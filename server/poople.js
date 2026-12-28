@@ -215,6 +215,7 @@ export function solvePoople(input, { limit = 12, wordList } = {}) {
       backups: [],
       path: [target],
       moves: 0,
+      steps: 0,
       solved: true,
     };
   }
@@ -284,6 +285,7 @@ export function solvePoople(input, { limit = 12, wordList } = {}) {
     backups: visible.slice(1),
     path,
     moves,
+    steps: moves,
     solved: false,
   };
 }

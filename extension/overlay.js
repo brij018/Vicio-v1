@@ -490,6 +490,20 @@
     .manual-submit:hover {
       background: rgba(125, 211, 252, 0.24);
     }
+    .path-box {
+      margin-bottom: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: rgba(125, 211, 252, 0.08);
+      border: 1px solid rgba(125, 211, 252, 0.28);
+    }
+    .path-route {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-primary);
+      line-height: 1.45;
+      word-break: break-word;
+    }
   `;
 
   let host = null;
@@ -807,6 +821,24 @@
 
     setStatus("ready", meta?.cached ? "cached" : "ready");
     clearBody();
+
+    if (Array.isArray(meta?.path) && meta.path.length > 1) {
+      const stepCount = Number.isFinite(meta.steps) ? meta.steps : meta.path.length - 1;
+      const pathBox = document.createElement("div");
+      pathBox.className = "path-box";
+
+      const pathLabel = document.createElement("div");
+      pathLabel.className = "section-label";
+      pathLabel.textContent = `Shortest Path (${stepCount} step${stepCount === 1 ? "" : "s"})`;
+
+      const pathRoute = document.createElement("div");
+      pathRoute.className = "path-route";
+      pathRoute.textContent = meta.path.join(" → ");
+
+      pathBox.appendChild(pathLabel);
+      pathBox.appendChild(pathRoute);
+      body.appendChild(pathBox);
+    }
 
     const label = document.createElement("div");
     label.className = "section-label";

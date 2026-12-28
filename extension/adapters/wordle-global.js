@@ -14,22 +14,46 @@
     '[role="img"]',
   ];
 
+  let lastLoggedKey = null;
+
+  function parseBgColorState(tile) {
+    if (!window.getComputedStyle) return null;
+    const bg = window.getComputedStyle(tile).backgroundColor || "";
+    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    if (a < 0.25) return null;
+
+    if (g > r + 15 && g > b + 15 && g >= 95) return "G";
+    if (r > 140 && g > 115 && b < 115 && r > b + 35) return "Y";
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    if (spread <= 28 && r >= 45 && r <= 145) return "B";
+    return null;
+  }
+
   function parseTileState(tile) {
     const dataState = (tile.getAttribute("data-state") || "").toLowerCase();
+    if (dataState === "empty" || dataState === "tbd") return null;
     if (dataState === "correct") return "G";
     if (dataState === "present") return "Y";
     if (dataState === "absent") return "B";
 
     const aria = (tile.getAttribute("aria-label") || "").toLowerCase();
+    if (/\bempty\b|\btbd\b/.test(aria)) return null;
     if (/\bcorrect\b/.test(aria)) return "G";
-    if (/\bpresent\b/.test(aria)) return "Y";
-    if (/\babsent\b|\bnot in word\b/.test(aria)) return "B";
+    if (/\bpresent in another position\b|\bpresent\b|\belsewhere\b/.test(aria)) return "Y";
+    if (/\babsent\b|\bnot in word\b|\bwrong\b/.test(aria)) return "B";
 
     const cls = String(tile.className || "").toLowerCase();
+    if (/\b(tbd|empty|pending)\b/.test(cls)) return null;
     if (/\b(correct|green|hit)\b/.test(cls)) return "G";
-    if (/\b(present|yellow|almost)\b/.test(cls)) return "Y";
+    if (/\b(present|yellow|elsewhere|almost)\b/.test(cls)) return "Y";
     if (/\b(absent|gray|grey|wrong|miss)\b/.test(cls)) return "B";
-    return null;
+
+    return parseBgColorState(tile);
   }
 
   function parseTileLetter(tile) {
@@ -38,7 +62,8 @@
 
     const aria = String(tile.getAttribute("aria-label") || "");
     const m =
-      aria.match(/\b([A-Za-z])\s*,\s*(?:correct|present|absent)/i) ||
+      aria.match(/(?:letter\s*,\s*|\d+(?:st|nd|rd|th)\s+letter\s*,\s*)([A-Za-z])\s*,/i) ||
+      aria.match(/\b([A-Za-z])\s*,\s*(?:correct|present|absent|not in word|elsewhere)/i) ||
       aria.match(/letter\s+([A-Za-z])\b/i);
     return m ? m[1].toUpperCase() : null;
   }
@@ -85,6 +110,12 @@
       }
     }
 
+    const key = evaluated.map((r) => `${r.guess}(${r.pattern})`).join(",");
+    if (key !== lastLoggedKey) {
+      lastLoggedKey = key;
+      console.log("[Vicio Wordle] board state:", evaluated);
+    }
+
     return evaluated;
   }
 
@@ -108,7 +139,6 @@
 
   function readPrompt() {
     const rows = readBoard();
-    // Fresh board (including after clicking "Play again") cleanly emits the opening prompt.
     if (rows.length === 0) {
       return { index: 1, total: 6, text: "Wordle — opening move" };
     }
@@ -129,12 +159,7 @@
   }
 
   function getRoot() {
-    return (
-      document.querySelector('[data-testid="board"]') ||
-      document.querySelector("main") ||
-      document.body ||
-      document.documentElement
-    );
+    return document.body || document.documentElement;
   }
 
   window.__vicioAdapters = window.__vicioAdapters || [];

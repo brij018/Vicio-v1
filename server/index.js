@@ -116,6 +116,7 @@ app.post("/answer", async (req, res) => {
         backups: solved.backups,
         path: solved.path,
         moves: solved.moves,
+        steps: solved.steps ?? solved.moves ?? null,
         solved: solved.solved,
         cached: false,
         degraded: false,

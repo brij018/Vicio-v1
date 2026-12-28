@@ -250,7 +250,7 @@
           return;
         }
 
-        const { best, backups, cached, timingMs } = response.data;
+        const { best, backups, cached, timingMs, path, steps } = response.data;
         const items = [best, ...(Array.isArray(backups) ? backups : [])].filter(Boolean);
         for (const item of items) {
           const norm = normalizeAnswerText(item.answer);
@@ -264,7 +264,14 @@
           cached: Boolean(cached),
           ms: timingMs?.total ?? null,
         });
-        overlay?.show(items, { cached, timingMs, prompt });
+        overlay?.show(items, {
+          cached,
+          timingMs,
+          prompt,
+          path: Array.isArray(path) ? path : null,
+          steps: Number.isFinite(Number(steps)) ? Number(steps) : null,
+          family: gameFamily,
+        });
       });
     } catch (err) {
       if (isInvalidContextError(err)) {
@@ -429,6 +436,15 @@
       stopRejectInterval();
     }
 
+    if (phase === "results" && (gameFamily === "word-puzzle" || gameFamily === "word-ladder")) {
+      const prompt = adapter.readPrompt();
+      if (prompt) {
+        overlay?.setPrompt(prompt);
+      }
+      overlay?.dim(true);
+      return;
+    }
+
     if (phase === "feedback") {
       const progress = adapter.readProgress();
       const currentIndex = progress ? progress.index : null;
@@ -500,8 +516,35 @@
       handleMutation();
     });
 
+    // Delayed re-check after Enter on tile-flip / board games (Wordle, Poople)
+    // so tiles that finish animating ~1s later still trigger a fresh read.
+    if ((gameFamily === "word-puzzle" || gameFamily === "word-ladder") && !window.__vicioKeyHooked) {
+      window.__vicioKeyHooked = true;
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        if (!isContextValid()) {
+          handleInvalidContext();
+          return;
+        }
+        setTimeout(() => {
+          if (isContextValid()) tick();
+        }, 750);
+        setTimeout(() => {
+          if (isContextValid()) tick();
+        }, 1600);
+      });
+    }
+
     const opts = observingBody
-      ? { childList: true, subtree: true, characterData: true }
+      ? {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: gameFamily === "word-puzzle" || gameFamily === "word-ladder",
+          ...(gameFamily === "word-puzzle" || gameFamily === "word-ladder"
+            ? { attributeFilter: ["data-state", "aria-label", "class", "data-word"] }
+            : {}),
+        }
       : {
           childList: true,
           subtree: true,
