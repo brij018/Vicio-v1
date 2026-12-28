@@ -2,7 +2,17 @@
 
 // Most-specific matches (path-scoped like munillion) are evaluated before general domains,
 // and the optional "generic" fallback is always evaluated last.
-const PRIORITY_ORDER = ["munillion", "noillirk", "wordle", "krillion", "cosmillion", "quizzara", "generic"];
+const PRIORITY_ORDER = [
+  "munillion",
+  "noillirk",
+  "wordle",
+  "wordle-unlimited",
+  "poople",
+  "krillion",
+  "cosmillion",
+  "quizzara",
+  "generic",
+];
 
 function adapterPriority(adapter) {
   const idx = PRIORITY_ORDER.indexOf(adapter?.id);

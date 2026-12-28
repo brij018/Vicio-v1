@@ -15,13 +15,18 @@
         "https://*.quizzara.com/*",
         "https://playdaily.org/noillirk*",
         "https://www.nytimes.com/games/wordle/*",
-        "https://nytimes.com/games/wordle/*"
+        "https://nytimes.com/games/wordle/*",
+        "https://wordle.global/en/unlimited*",
+        "https://poople.io/*",
+        "https://*.poople.io/*"
       ],
       "js": [
         "adapters/generic.js",
         "adapters/munillion.js",
         "adapters/noillirk.js",
         "adapters/wordle.js",
+        "adapters/wordle-global.js",
+        "adapters/poople.js",
         "adapters/krillion.js",
         "adapters/cosmillion.js",
         "adapters/quizzara.js",

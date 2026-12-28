@@ -17,6 +17,7 @@ import { DEFAULT_ANSWER_LIMIT, MAX_ANSWER_LIMIT } from "./config.js";
 import { getOutcomeSummary, recordOutcome } from "./outcomes.js";
 import { rankCandidates } from "./scorer.js";
 import { solveWordle } from "./wordle.js";
+import { solvePoople } from "./poople.js";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 8000;
@@ -95,6 +96,27 @@ app.post("/answer", async (req, res) => {
         remainingCount: solved.remainingCount,
         solved: solved.solved,
         exhausted: solved.exhausted,
+        cached: false,
+        degraded: false,
+        timingMs: { total, llm: 0, score },
+      });
+    }
+
+    // Deterministic Poople BFS word-ladder solver — bypasses Gemini and SQLite trivia cache (<5ms).
+    if (family === "word-ladder") {
+      const tScore = performance.now();
+      const solved = solvePoople(body.word ?? text, { limit });
+      const score = Math.round(performance.now() - tScore);
+      const total = Math.round(performance.now() - tStart);
+      console.log(
+        `[Vicio] ${text} -> ${solved.best?.answer ?? "none"} (moves=${solved.moves ?? "n/a"}) [poople] (${total}ms)`
+      );
+      return res.json({
+        best: solved.best,
+        backups: solved.backups,
+        path: solved.path,
+        moves: solved.moves,
+        solved: solved.solved,
         cached: false,
         degraded: false,
         timingMs: { total, llm: 0, score },

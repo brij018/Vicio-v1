@@ -506,9 +506,15 @@
   let manualHandler = null;
   let body = null;
 
+  const GAME_BADGE_LABELS = {
+    "wordle-unlimited": "WORDLE+",
+    poople: "POOPLE",
+  };
+
   function setGame(name) {
     ensureMounted();
-    const label = String(name || "").trim().toUpperCase();
+    const raw = String(name || "").trim();
+    const label = GAME_BADGE_LABELS[raw.toLowerCase()] || raw.toUpperCase();
     if (!label) {
       gameBadge.textContent = "";
       gameBadge.classList.add("hidden");
