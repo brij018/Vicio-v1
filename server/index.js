@@ -80,8 +80,9 @@ app.post("/answer", async (req, res) => {
     }
 
     const models = resolveModelChain();
+    const refresh = body.refresh === true;
     const key = cacheKey(family, text, direction);
-    const hit = cacheGet(key);
+    const hit = refresh ? null : cacheGet(key);
     if (hit) {
       const total = Math.round(performance.now() - tStart);
       const backups = Array.isArray(hit.backups) ? hit.backups.slice(0, Math.max(0, limit - 1)) : [];
@@ -140,7 +141,7 @@ app.post("/answer", async (req, res) => {
 
     cacheSet(key, family, { best, backups: cachedBackups });
     console.log(
-      `[Vicio] ${text} -> ${best.answer} (${ranked.length} ranked) [${PROMPT_VERSION} ${gen.model}] (${total}ms)`
+      `[Vicio] ${text} -> ${best.answer} (${ranked.length} ranked) [${PROMPT_VERSION} ${gen.model}${refresh ? " refresh" : ""}] (${total}ms)`
     );
 
     return res.json({

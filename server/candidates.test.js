@@ -1,4 +1,4 @@
-// Unit tests for candidates.js & degraded /answer fallback: v4 steering, backoff failover, and HTTP 200 fallback.
+// Unit tests for candidates.js & /answer: v4 steering, backoff failover, degraded 200 fallback, and refresh cache bypass.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -7,10 +7,10 @@ import {
   cacheKey,
   buildUserMessage,
   resolveModelChain,
-  generate,
   generateWithMeta,
 } from "./candidates.js";
 import { app } from "./index.js";
+import { db } from "./cache.js";
 
 test("PROMPT_VERSION is v4 and cacheKey isolates games by family and direction", () => {
   assert.equal(PROMPT_VERSION, "v4");
@@ -117,7 +117,7 @@ test("generateWithMeta applies backoff on HTTP 503, fails over to 200, and strip
     assert.equal(sleeps.length, 1);
     assert.ok(sleeps[0] >= 180);
     assert.equal(out.model, "gemini-2.5-flash-lite");
-    assert.equal(out.candidates.length, 2); // refusal string stripped
+    assert.equal(out.candidates.length, 2);
     assert.equal(out.candidates[0].answer, "Puttanesca");
     assert.equal(out.candidates[1].answer, "Amatriciana");
   } finally {
@@ -210,6 +210,104 @@ test("POST /answer returns HTTP 200 degraded fallback (not 502) when all Gemini 
     assert.ok(data.best?.answer);
     assert.ok(Array.isArray(data.backups) && data.backups.length >= 1);
   } finally {
+    globalThis.fetch = origFetch;
+    await new Promise((resolve) => server.close(resolve));
+    if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origKey;
+    if (origModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = origModel;
+    if (origFallbacks === undefined) delete process.env.GEMINI_FALLBACK_MODELS;
+    else process.env.GEMINI_FALLBACK_MODELS = origFallbacks;
+  }
+});
+
+test("POST /answer refresh:true bypasses cache and overwrites cached entry", async () => {
+  const origFetch = globalThis.fetch;
+  const origKey = process.env.GEMINI_API_KEY;
+  const origModel = process.env.GEMINI_MODEL;
+  const origFallbacks = process.env.GEMINI_FALLBACK_MODELS;
+
+  const promptText = "Name a pasta sauce refresh test unique";
+  const key = cacheKey("rarity-trivia", promptText, "rare");
+  let llmCalls = 0;
+
+  process.env.GEMINI_API_KEY = "test-key";
+  process.env.GEMINI_MODEL = "refresh-model";
+  process.env.GEMINI_FALLBACK_MODELS = "";
+
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const { port } = server.address();
+
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("http://127.0.0.1:")) {
+      return origFetch(url, init);
+    }
+    llmCalls += 1;
+    const answer = llmCalls === 1 ? "Amatriciana" : "Puttanesca";
+    return new Response(
+      JSON.stringify({
+        usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 20, thoughtsTokenCount: 0 },
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify([{ answer, pAccepted: 0.9, familiarity: 2 }]) }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  try {
+    // 1. Cold miss -> populates cache with Amatriciana
+    const r1 = await fetch(`http://127.0.0.1:${port}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ family: "rarity-trivia", prompt: { text: promptText } }),
+    });
+    const d1 = await r1.json();
+    assert.equal(r1.status, 200);
+    assert.equal(d1.cached, false);
+    assert.equal(d1.best.answer, "Amatriciana");
+    assert.equal(llmCalls, 1);
+
+    // 2. Normal repeat -> cache hit (no extra LLM call)
+    const r2 = await fetch(`http://127.0.0.1:${port}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ family: "rarity-trivia", prompt: { text: promptText } }),
+    });
+    const d2 = await r2.json();
+    assert.equal(d2.cached, true);
+    assert.equal(d2.best.answer, "Amatriciana");
+    assert.equal(llmCalls, 1);
+
+    // 3. refresh:true -> bypasses cache and overwrites with Puttanesca
+    const r3 = await fetch(`http://127.0.0.1:${port}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ family: "rarity-trivia", refresh: true, prompt: { text: promptText } }),
+    });
+    const d3 = await r3.json();
+    assert.equal(r3.status, 200);
+    assert.equal(d3.cached, false);
+    assert.equal(d3.best.answer, "Puttanesca");
+    assert.equal(llmCalls, 2);
+
+    // 4. Subsequent normal read returns the newly refreshed entry
+    const r4 = await fetch(`http://127.0.0.1:${port}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ family: "rarity-trivia", prompt: { text: promptText } }),
+    });
+    const d4 = await r4.json();
+    assert.equal(d4.cached, true);
+    assert.equal(d4.best.answer, "Puttanesca");
+    assert.equal(llmCalls, 2);
+  } finally {
+    db.run("DELETE FROM answers WHERE key = ?", [key]);
     globalThis.fetch = origFetch;
     await new Promise((resolve) => server.close(resolve));
     if (origKey === undefined) delete process.env.GEMINI_API_KEY;

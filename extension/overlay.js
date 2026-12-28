@@ -129,6 +129,45 @@
       background: var(--status-error);
       box-shadow: 0 0 8px rgba(248, 113, 113, 0.6);
     }
+    .refresh-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 19px;
+      height: 19px;
+      padding: 0;
+      margin-left: 2px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-muted);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+    }
+    .refresh-btn:hover:not(:disabled) {
+      color: var(--accent-ice);
+      border-color: rgba(125, 211, 252, 0.45);
+      background: rgba(125, 211, 252, 0.10);
+    }
+    .refresh-btn:active:not(:disabled) {
+      color: var(--text-primary);
+      background: rgba(125, 211, 252, 0.20);
+    }
+    .refresh-btn:disabled {
+      cursor: wait;
+      color: var(--accent-ice);
+      border-color: rgba(125, 211, 252, 0.35);
+      opacity: 0.85;
+    }
+    .refresh-btn.spinning {
+      animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
     @keyframes pulse {
       0%, 100% { opacity: 0.3; transform: scale(0.85); }
       50% { opacity: 1; transform: scale(1.15); }
@@ -459,6 +498,8 @@
   let gameBadge = null;
   let statusDot = null;
   let statusLabel = null;
+  let refreshBtn = null;
+  let refreshHandler = null;
   let questionEl = null;
   let manualForm = null;
   let manualInput = null;
@@ -481,10 +522,19 @@
     manualHandler = typeof fn === "function" ? fn : null;
   }
 
+  function onRefresh(fn) {
+    refreshHandler = typeof fn === "function" ? fn : null;
+  }
+
   function setStatus(state, label) {
     if (!statusDot || !statusLabel) return;
     statusDot.className = state === "ready" ? "status-dot" : `status-dot ${state}`;
     statusLabel.textContent = label || state;
+    if (refreshBtn) {
+      const busy = state === "thinking";
+      refreshBtn.disabled = busy;
+      refreshBtn.classList.toggle("spinning", busy);
+    }
   }
 
   function enableDrag() {
@@ -572,8 +622,22 @@
     statusDot = document.createElement("span");
     statusDot.className = "status-dot";
 
+    refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "refresh-btn";
+    refreshBtn.textContent = "↻";
+    refreshBtn.title = "Refresh & clear cache for this prompt";
+    refreshBtn.setAttribute("aria-label", "Refresh answers");
+    refreshBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    refreshBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (refreshBtn.disabled || !refreshHandler) return;
+      refreshHandler();
+    });
+
     statusWrap.appendChild(statusLabel);
     statusWrap.appendChild(statusDot);
+    statusWrap.appendChild(refreshBtn);
     header.appendChild(brandWrap);
     header.appendChild(statusWrap);
 
@@ -889,6 +953,7 @@
     setGame,
     setPrompt,
     onManualPrompt,
+    onRefresh,
     loading,
     show,
     error,

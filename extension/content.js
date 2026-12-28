@@ -166,7 +166,7 @@
     }
   }
 
-  function requestAnswer(prompt, { force = false } = {}) {
+  function requestAnswer(prompt, { force = false, refresh = false } = {}) {
     if (!isContextValid()) {
       handleInvalidContext();
       return;
@@ -188,7 +188,13 @@
     }
 
     overlay?.loading(prompt);
-    console.log("[Vicio] -> ANSWER", { reqId, promptKey: reqKey, game: gameId, prompt: prompt.text });
+    console.log("[Vicio] -> ANSWER", {
+      reqId,
+      promptKey: reqKey,
+      game: gameId,
+      refresh: Boolean(refresh),
+      prompt: prompt.text,
+    });
 
     answerSafetyTimer = setTimeout(() => {
       answerSafetyTimer = null;
@@ -204,6 +210,7 @@
       direction: gameDirection,
       rareBias: true,
       limit: 12,
+      refresh: Boolean(refresh),
       prompt,
     };
 
@@ -277,6 +284,32 @@
     console.log("[Vicio] manual prompt", prompt);
     overlay.setPrompt(prompt);
     requestAnswer(prompt, { force: true });
+  });
+
+  overlay?.onRefresh(() => {
+    if (!isContextValid()) {
+      handleInvalidContext();
+      return;
+    }
+    clearAnswerSafetyTimer();
+    lastRequestKey = null;
+
+    const livePrompt = adapter.readPrompt?.();
+    const prompt =
+      livePrompt && livePrompt.text
+        ? livePrompt
+        : activePromptText
+          ? { index: null, total: null, text: activePromptText }
+          : null;
+
+    if (!prompt) {
+      overlay?.error("No active prompt to refresh");
+      return;
+    }
+
+    console.log("[Vicio] manual refresh", prompt);
+    overlay.setPrompt(prompt);
+    requestAnswer(prompt, { force: true, refresh: true });
   });
 
   // ---------------------------------------------------------------------------

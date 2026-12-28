@@ -96,7 +96,12 @@ async function handleAnswer(payload) {
   const timer = setTimeout(() => controller.abort(), ANSWER_TIMEOUT_MS);
   const promptText =
     typeof payload?.prompt === "string" ? payload.prompt : payload?.prompt?.text ?? "";
-  console.log("[Vicio BG] -> POST /answer", { game: payload?.game, prompt: promptText });
+  const body = { ...(payload ?? {}), refresh: Boolean(payload?.refresh) };
+  console.log("[Vicio BG] -> POST /answer", {
+    game: body.game,
+    refresh: body.refresh,
+    prompt: promptText,
+  });
 
   try {
     const res = await fetchBackend(
@@ -104,7 +109,7 @@ async function handleAnswer(payload) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload ?? {}),
+        body: JSON.stringify(body),
       },
       controller.signal
     );
