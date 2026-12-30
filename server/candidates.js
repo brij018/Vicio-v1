@@ -2,16 +2,17 @@
 
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_FALLBACK_MODELS } from "./config.js";
 
-export const PROMPT_VERSION = "v4";
+export const PROMPT_VERSION = "v5";
 
-const TOTAL_BUDGET_MS = 13_500;
-const PER_ATTEMPT_MAX_TIMEOUT_MS = 5_500;
-const MIN_REMAINING_MS = 800;
-const BACKOFF_BASE_MS = 180;
-const BACKOFF_CAP_MS = 750;
+const TOTAL_BUDGET_MS = 8_500;
+const PER_ATTEMPT_MAX_TIMEOUT_MS = 5_000;
+const HEDGE_DELAY_MS = 1_400;
+const MIN_REMAINING_MS = 600;
+const BACKOFF_BASE_MS = 140;
+const BACKOFF_CAP_MS = 450;
 
 const SYSTEM_PROMPT =
-  "You list valid answers to trivia prompts. Return ONLY a JSON array, no prose, no markdown fences, no refusal statements.";
+  'Return ONLY a compact JSON array of objects with keys {"a":"answer","p":0.9,"f":1}. No prose, no markdown fences, no refusal statements.';
 
 const REFUSAL_PATTERNS = [
   /\b(i cannot|i can't|i am unable|i'm sorry|as an ai|cannot provide|no valid answers|unable to generate|not applicable|does not apply)\b/i,
@@ -22,12 +23,14 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isRefusalOrMeta(answer) {
+function isRefusalOrMeta(answer, family = "rarity-trivia") {
   const trimmed = String(answer ?? "").trim();
-  if (!trimmed || trimmed.length > 80) return true;
+  const maxLen = family === "mun-trivia" ? 120 : 80;
+  const maxWords = family === "mun-trivia" ? 16 : 9;
+  if (!trimmed || trimmed.length > maxLen) return true;
   if (REFUSAL_PATTERNS.some((re) => re.test(trimmed))) return true;
   // Filter full prose/refusal sentences.
-  if (trimmed.split(/\s+/).length > 9 || /[.!?]$/.test(trimmed)) return true;
+  if (trimmed.split(/\s+/).length > maxWords || /[.!?]$/.test(trimmed)) return true;
   return false;
 }
 
@@ -62,41 +65,64 @@ function clamp(val, min, max) {
   return Math.min(max, Math.max(min, val));
 }
 
-function parseCandidates(rawText) {
+function tryParseArrayOrSalvage(cleaned) {
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && Array.isArray(parsed.answers)) return parsed.answers;
+    if (parsed && Array.isArray(parsed.items)) return parsed.items;
+    return [];
+  } catch {
+    // Salvage any complete JSON objects if output was truncated mid-array.
+    const salvaged = [];
+    const re = /\{[^{}]*\}/g;
+    let match;
+    while ((match = re.exec(cleaned)) !== null) {
+      try {
+        salvaged.push(JSON.parse(match[0]));
+      } catch {
+        // Ignore incomplete fragment.
+      }
+    }
+    return salvaged;
+  }
+}
+
+function parseCandidates(rawText, family = "rarity-trivia") {
   const cleaned = String(rawText ?? "")
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
 
-  let parsed;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
+  const parsed = tryParseArrayOrSalvage(cleaned);
+  if (parsed.length === 0) return [];
 
   const seen = new Set();
   const results = [];
 
   for (const item of parsed) {
     if (!item || typeof item !== "object") continue;
-    if (typeof item.answer !== "string") continue;
-    const answer = item.answer.trim();
-    if (!answer || isRefusalOrMeta(answer)) continue;
+    const rawAnswer = item.a ?? item.answer;
+    const rawP = item.p ?? item.pAccepted;
+    const rawF = item.f ?? item.familiarity;
+    if (typeof rawAnswer !== "string") continue;
+    const answer = rawAnswer.trim();
+    if (!answer || isRefusalOrMeta(answer, family)) continue;
 
     if (
-      item.pAccepted === null ||
-      item.pAccepted === "" ||
-      item.familiarity === null ||
-      item.familiarity === ""
+      rawP === undefined ||
+      rawP === null ||
+      rawP === "" ||
+      rawF === undefined ||
+      rawF === null ||
+      rawF === ""
     ) {
       continue;
     }
 
-    const pNum = Number(item.pAccepted);
-    const fNum = Number(item.familiarity);
+    const pNum = Number(rawP);
+    const fNum = Number(rawF);
     if (!Number.isFinite(pNum) || !Number.isFinite(fNum)) continue;
 
     const dedupeKey = answer.toLowerCase();
@@ -138,7 +164,12 @@ export function resolveModelChain(primaryEnv, fallbackEnv) {
   return chain;
 }
 
-async function callGemini(url, apiKey, payload, timeoutMs) {
+async function callGemini(url, apiKey, payload, timeoutMs, externalSignal) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal =
+    externalSignal && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([timeoutSignal, externalSignal])
+      : externalSignal || timeoutSignal;
   return fetch(url, {
     method: "POST",
     headers: {
@@ -146,7 +177,7 @@ async function callGemini(url, apiKey, payload, timeoutMs) {
       "x-goog-api-key": apiKey,
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal,
   });
 }
 
@@ -157,16 +188,16 @@ function logUsage(tag, label, data, elapsedMs) {
   );
 }
 
-async function runAttempt(url, apiKey, payload, tag, timeoutMs, deadline) {
+async function runAttempt(url, apiKey, payload, tag, timeoutMs, deadline, family, externalSignal) {
   const t0 = performance.now();
   try {
     let label = "attempt 1";
-    let res = await callGemini(url, apiKey, payload, timeoutMs);
+    let res = await callGemini(url, apiKey, payload, timeoutMs, externalSignal);
     if (!res.ok) {
       const errBody = await res.text();
       if (res.status === 400) {
         const retryRemaining = Math.round(deadline - performance.now());
-        if (retryRemaining < MIN_REMAINING_MS) {
+        if (retryRemaining < MIN_REMAINING_MS || externalSignal?.aborted) {
           console.warn(`[Vicio] Gemini ${tag} HTTP 400 — skipping retry (budget exhausted)`);
           return { candidates: [], status: res.status };
         }
@@ -178,7 +209,8 @@ async function runAttempt(url, apiKey, payload, tag, timeoutMs, deadline) {
             ...payload,
             generationConfig: { responseMimeType: "application/json" },
           },
-          Math.min(timeoutMs, retryRemaining)
+          Math.min(timeoutMs, retryRemaining),
+          externalSignal
         );
         if (!res.ok) {
           const retryBody = await res.text();
@@ -202,8 +234,11 @@ async function runAttempt(url, apiKey, payload, tag, timeoutMs, deadline) {
     logUsage(tag, label, data, elapsedMs);
 
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    return { candidates: parseCandidates(text), status: res.status };
+    return { candidates: parseCandidates(text, family), status: res.status };
   } catch (err) {
+    if (externalSignal?.aborted) {
+      return { candidates: [], status: "cancelled" };
+    }
     const elapsedMs = Math.round(performance.now() - t0);
     const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
     console.warn(
@@ -222,48 +257,33 @@ async function runAttempt(url, apiKey, payload, tag, timeoutMs, deadline) {
 export function buildUserMessage(promptText, family = "rarity-trivia") {
   if (family === "common-survey") {
     return (
-      `${promptText}\n\n` +
-      "This is a crowd-consensus survey game (like Family Feud / Noillirk) where the MOST COMMON answers score highest. " +
-      "Give 24 different valid answers, strongly prioritizing short, generic, first-instinct everyday answers that the " +
-      "largest share of people type immediately (e.g. 'keys' over 'car keys', 'dog' over 'golden retriever'). " +
-      "Rank from universally obvious (familiarity 9-10) down to moderately common (familiarity 5-8). " +
-      "Avoid obscure deep cuts and near-synonym duplicates. " +
-      "For each item return: answer (short canonical noun/phrase), " +
-      "pAccepted (0 to 1, how sure you are it ranks high in a crowd survey), " +
-      "familiarity (1 to 10, where 10 means almost everyone would type it first). " +
-      "Check EVERY condition in the prompt for each answer; never invent answers or return refusal/meta text."
+      `Prompt: ${promptText}\n` +
+      "Game: crowd-consensus survey (Noillirk / Family Feud) — MOST COMMON everyday answers score highest.\n" +
+      "List 12 DIFFERENT short, generic, first-instinct answers ordered #1 (most obvious human survey reply) to #12.\n" +
+      "Prefer bare everyday nouns people type first (e.g. 'towel', 'sunscreen', 'keys', 'dog') — NEVER obscure words or overly specific variants.\n" +
+      "Score truthfully: a=answer, p=0..1 how sure it is a top crowd pick, f=1..10 human survey popularity (10=#1 obvious, 9=top 3, 8=top 5, 6-7=common)."
     );
   }
 
   let familyHint = "";
   if (family === "mun-trivia") {
     familyHint =
-      "Focus strictly on authentic United Nations and Model UN answers: principal organs, subsidiary bodies, " +
-      "specialized agencies (e.g. UNGA, UNSC, ECOSOC, UNEP, WHO, UNESCO, ICJ, UNCITRAL, UNIDO), treaties, " +
-      "conventions, resolutions, diplomatic phrases, rules of procedure, and specific member-state/observer references " +
-      "that score highest on MUNillion's Best Delegate / The Gavel tiers. ";
+      "Domain: authentic UN/Model UN entities — niche subsidiary bodies, specialized agencies, regional commissions, treaties, conventions, protocols, rules of procedure. Use concise canonical names or standard acronyms (max ~6 words, e.g. 'Basel Convention', 'Minamata Convention', 'UNCITRAL', 'UNIDROIT', 'OHCHR', 'OPCW') instead of full multi-clause legal titles. ";
   } else if (family === "geo-trivia") {
     familyHint =
-      "Focus strictly on exact sovereign countries, territories, dependencies, islands, regions, capitals, " +
-      "rivers, straits, and mountain ranges using standard concise English/atlas names. ";
+      "Domain: exact sovereign countries, territories, dependencies, islands, regions, capitals, straits, rivers, mountains. Avoid overplayed trivia staples (Andorra, Bhutan, Burkina Faso, Suriname, Tuvalu, Nauru). ";
   } else {
     familyHint =
-      "Prioritize verifiable, concise, canonical singular or proper names in the highest-point rare and deepcut tiers. " +
-      "Prefer short canonical names over bloated multi-word descriptions that curated trivia lists reject. ";
+      "Prefer concise canonical common English names documented on Wikipedia/dictionaries (avoid Latin binomial scientific names unless requested). Avoid bloated descriptions and avoid overplayed 'first-thought obscure' clichés (e.g. Carbonara/Bolognese/Pesto, Tuatara/Axolotl/Pangolin/Quokka/Capybara/Okapi). ";
   }
 
   return (
-    `${promptText}\n\n` +
-    familyHint +
-    "Give 24 different valid answers, strongly biased toward max-point obscure deep-cut and one-in-a-krillion answers " +
-    "(aim for ~15 obscure answers with familiarity 1-3, plus ~6 rare answers with familiarity 4-5, and ~3 high-confidence " +
-    "rare/schooler safety fallbacks with familiarity 5-7). Avoid obvious common answers and near-synonym duplicates. " +
-    "For each item return: answer (concise canonical spelling), " +
-    "pAccepted (0 to 1, how sure you are it is accepted in a curated trivia list), " +
-    "familiarity (1 to 10, where 10 means almost everyone would type it and 1 means extremely obscure). " +
-    "Check EVERY condition in the prompt for each answer; drop any answer that fails even one. " +
-    "Only include real answers documented in standard reference sources (Wikipedia, encyclopedias, dictionaries). " +
-    "Never invent names or return refusal/meta text. If uncertain an answer strictly qualifies, omit it or set pAccepted below 0.45."
+    `Prompt: ${promptText}\n` +
+    `${familyHint}\n` +
+    "Game: ultra-rare trivia (Krillion/Cosmillion/Quizzara/MUNillion) — the RAREST VERIFIABLY VALID answer scores max points.\n" +
+    "List 12 DIFFERENT strictly valid answers: ~9 deep ultra-obscure picks (f=1-2) that ordinary players AND typical trivia nerds would NOT think of, plus ~3 strong rare backups (f=3-4).\n" +
+    "Verify EVERY constraint in the prompt before including an answer (e.g. 'living person can donate' STRICTLY EXCLUDES post-mortem organs like cornea, heart, lungs, tendons, ligaments, fascia, meniscus).\n" +
+    "Never invent names. Score truthfully: a=answer, p=0..1 strict validity confidence (omit or p<0.45 if arguable), f=1..10 real human trivia familiarity (1=virtually nobody types it, 2=specialist/obscure, 3=rare buff, 5+=well-known/cliché)."
   );
 }
 
@@ -399,50 +419,120 @@ export async function generateWithMeta(
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
     contents: [{ role: "user", parts: [{ text: userMessage }] }],
     generationConfig: {
-      temperature: 0.7,
-      maxOutputTokens: 2400,
+      temperature: family === "common-survey" ? 0.35 : 0.75,
+      maxOutputTokens: 700,
       responseMimeType: "application/json",
     },
   };
 
+  // Always include at least two attempts: hedge primary against the next distinct model
+  // (or retry primary once if no fallback exists) so 503 spikes or slow tails never stall the UI.
+  const attemptModels = models.length > 1 ? models : [models[0], models[0]];
   const deadline = performance.now() + TOTAL_BUDGET_MS;
   const failures = [];
   let saw503 = false;
   let saw429 = false;
   let sawTimeout = false;
 
-  for (let i = 0; i < models.length; i++) {
-    const remaining = Math.round(deadline - performance.now());
-    if (remaining < MIN_REMAINING_MS) {
-      failures.push(`budget exhausted (${TOTAL_BUDGET_MS}ms)`);
-      break;
-    }
+  const winner = await new Promise((resolve) => {
+    let settled = false;
+    let nextIdx = 0;
+    let activeCount = 0;
+    let hedgeTimer = null;
+    const controllers = [];
 
-    const model = models[i];
-    const tag = i > 0 ? `[${model} fallback]` : `[${model}]`;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const attemptTimeout = Math.min(PER_ATTEMPT_MAX_TIMEOUT_MS, remaining);
-
-    const outcome = await runAttempt(url, apiKey, payload, tag, attemptTimeout, deadline);
-    if (outcome.candidates.length > 0) {
-      return { candidates: outcome.candidates, model, error: null, status: 200 };
-    }
-    if (outcome.status === 503) saw503 = true;
-    if (outcome.status === 429) saw429 = true;
-    if (outcome.status === "timeout") sawTimeout = true;
-    failures.push(`${model}: ${outcome.status ?? "empty"}`);
-
-    // Exponential backoff with jitter before failing over on transient 503/429 spikes.
-    if (i < models.length - 1 && (outcome.status === 503 || outcome.status === 429)) {
-      const remAfter = Math.round(deadline - performance.now());
-      const base = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * Math.pow(2, i));
-      const jitter = Math.floor(Math.random() * 120);
-      const waitMs = Math.min(base + jitter, Math.max(0, remAfter - MIN_REMAINING_MS));
-      if (waitMs > 0) {
-        await sleepFn(waitMs);
+    function cleanup() {
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+      for (const c of controllers) {
+        try {
+          c.abort();
+        } catch {
+          // ignore
+        }
       }
     }
-  }
+
+    function maybeFinish(result) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    }
+
+    function launchNext() {
+      if (settled || nextIdx >= attemptModels.length) return;
+      const remaining = Math.round(deadline - performance.now());
+      if (remaining < MIN_REMAINING_MS) {
+        if (activeCount === 0) maybeFinish(null);
+        return;
+      }
+
+      const idx = nextIdx++;
+      const model = attemptModels[idx];
+      const isRetrySame = idx > 0 && model === attemptModels[idx - 1];
+      const tag = isRetrySame
+        ? `[${model} retry]`
+        : idx > 0
+          ? `[${model} hedge]`
+          : `[${model}]`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const attemptTimeout = Math.min(PER_ATTEMPT_MAX_TIMEOUT_MS, remaining);
+      const ctrl = new AbortController();
+      controllers.push(ctrl);
+      activeCount += 1;
+
+      if (nextIdx < attemptModels.length && !hedgeTimer) {
+        hedgeTimer = setTimeout(() => {
+          hedgeTimer = null;
+          launchNext();
+        }, HEDGE_DELAY_MS);
+        if (typeof hedgeTimer.unref === "function") hedgeTimer.unref();
+      }
+
+      runAttempt(url, apiKey, payload, tag, attemptTimeout, deadline, family, ctrl.signal).then(
+        async (outcome) => {
+          activeCount -= 1;
+          if (settled) return;
+          if (outcome.candidates.length > 0) {
+            maybeFinish({ candidates: outcome.candidates, model, error: null, status: 200 });
+            return;
+          }
+          if (outcome.status === 503) saw503 = true;
+          if (outcome.status === 429) saw429 = true;
+          if (outcome.status === "timeout") sawTimeout = true;
+          if (outcome.status !== "cancelled") {
+            failures.push(`${model}: ${outcome.status ?? "empty"}`);
+          }
+
+          if (nextIdx < attemptModels.length) {
+            if (hedgeTimer) {
+              clearTimeout(hedgeTimer);
+              hedgeTimer = null;
+            }
+            if (outcome.status === 429) {
+              const remAfter = Math.round(deadline - performance.now());
+              const waitMs = Math.min(
+                BACKOFF_CAP_MS,
+                BACKOFF_BASE_MS + Math.floor(Math.random() * 100),
+                Math.max(0, remAfter - MIN_REMAINING_MS)
+              );
+              if (waitMs > 0) await sleepFn(waitMs);
+            }
+            launchNext();
+          } else if (activeCount === 0) {
+            maybeFinish(null);
+          }
+        }
+      );
+    }
+
+    launchNext();
+  });
+
+  if (winner) return winner;
 
   const summary = failures.join(" | ");
   console.error(

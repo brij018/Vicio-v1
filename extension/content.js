@@ -37,6 +37,21 @@
 
   console.log(`[Vicio] loaded on ${location.href} (${adapter.id}, Suggest-only)`);
 
+  // Non-blocking warmup ping wakes Render free-tier instances before Round 1 starts.
+  try {
+    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id) {
+      chrome.runtime.sendMessage({ type: "PING" }, () => {
+        try {
+          void chrome.runtime.lastError;
+        } catch {
+          // Ignore errors after context invalidation.
+        }
+      });
+    }
+  } catch {
+    // Best-effort warmup only.
+  }
+
   // ---------------------------------------------------------------------------
   // 2. Per-prompt state & passive outcome logging.
   // ---------------------------------------------------------------------------
@@ -156,7 +171,7 @@
     }
   }
 
-  const ANSWER_SAFETY_TIMEOUT_MS = 16_000;
+  const ANSWER_SAFETY_TIMEOUT_MS = 18_000;
   let answerSafetyTimer = null;
 
   function clearAnswerSafetyTimer() {
@@ -202,7 +217,7 @@
     answerSafetyTimer = setTimeout(() => {
       answerSafetyTimer = null;
       if (reqId !== latestRequestId || contextInvalidated) return;
-      const error = "Request timed out (16s) — check server logs or retry";
+      const error = "Request timed out (18s) — click ↻ to retry";
       console.warn("[Vicio] <- ANSWER", { reqId, ok: false, error, count: 0 });
       overlay?.error(error);
     }, ANSWER_SAFETY_TIMEOUT_MS);
@@ -253,7 +268,7 @@
           return;
         }
 
-        const { best, backups, cached, timingMs, path, steps } = response.data;
+        const { best, backups, cached, degraded, warning, timingMs, path, steps } = response.data;
         const items = [best, ...(Array.isArray(backups) ? backups : [])].filter(Boolean);
         for (const item of items) {
           const norm = normalizeAnswerText(item.answer);
@@ -265,10 +280,13 @@
           error: null,
           count: items.length,
           cached: Boolean(cached),
+          degraded: Boolean(degraded),
           ms: timingMs?.total ?? null,
         });
         overlay?.show(items, {
           cached,
+          degraded: Boolean(degraded),
+          warning: warning || null,
           timingMs,
           prompt,
           path: Array.isArray(path) ? path : null,

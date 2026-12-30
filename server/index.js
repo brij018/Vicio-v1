@@ -22,6 +22,7 @@ import { solvePoople } from "./poople.js";
 const app = express();
 const PORT = Number(process.env.PORT) || 8000;
 const HOST = process.env.HOST || "0.0.0.0";
+const inFlightAnswers = new Map();
 
 const corsOptions = {
   origin: true,
@@ -149,7 +150,17 @@ app.post("/answer", async (req, res) => {
     }
 
     const tLlm = performance.now();
-    const gen = await generateWithMeta(text, { family });
+    // Coalesce concurrent identical cache-miss requests so bursts never trigger duplicate Gemini calls.
+    let genPromise = !refresh ? inFlightAnswers.get(key) : null;
+    if (!genPromise) {
+      genPromise = generateWithMeta(text, { family }).finally(() => {
+        if (inFlightAnswers.get(key) === genPromise) {
+          inFlightAnswers.delete(key);
+        }
+      });
+      if (!refresh) inFlightAnswers.set(key, genPromise);
+    }
+    const gen = await genPromise;
     const llm = Math.round(performance.now() - tLlm);
 
     // Last-resort deterministic fallback: return HTTP 200 degraded instead of 502 dead-end.

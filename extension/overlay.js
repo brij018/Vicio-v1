@@ -552,7 +552,8 @@
     statusLabel.textContent = label || state;
     if (refreshBtn) {
       const busy = state === "thinking";
-      refreshBtn.disabled = busy;
+      // Keep Refresh clickable during "thinking" so users can immediately cancel/retry a stuck request.
+      refreshBtn.disabled = false;
       refreshBtn.classList.toggle("spinning", busy);
     }
   }
@@ -819,8 +820,16 @@
       return;
     }
 
-    setStatus("ready", meta?.cached ? "cached" : "ready");
+    setStatus("ready", meta?.degraded ? "fallback" : meta?.cached ? "cached" : "ready");
     clearBody();
+
+    if (meta?.degraded) {
+      const warnBox = document.createElement("div");
+      warnBox.className = "error-box";
+      warnBox.style.marginBottom = "7px";
+      warnBox.textContent = meta.warning || "LLM busy — showing fallback picks (click ↻ to retry)";
+      body.appendChild(warnBox);
+    }
 
     if (Array.isArray(meta?.path) && meta.path.length > 1) {
       const stepCount = Number.isFinite(meta.steps) ? meta.steps : meta.path.length - 1;

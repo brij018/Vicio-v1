@@ -1,9 +1,10 @@
 // Background service worker: bridges content scripts and the Vicio backend.
 
-const BACKEND_URLS = ["http://localhost:8000", "http://127.0.0.1:8000"];
-const ANSWER_TIMEOUT_MS = 15_000;
+const BACKEND_URL = "https://vicio-v1-1.onrender.com";
+const ANSWER_TIMEOUT_MS = 16_000;
+const PING_TIMEOUT_MS = 12_000;
 const OUTCOME_TIMEOUT_MS = 5_000;
-const OFFLINE_MSG = "Backend offline — run 'npm run dev' in vicio/server/";
+const OFFLINE_MSG = "Backend unreachable — wait a moment and retry";
 
 function isNetworkFailure(err) {
   const msg = String(err?.message || err || "");
@@ -11,23 +12,12 @@ function isNetworkFailure(err) {
 }
 
 async function fetchBackend(path, init, signal) {
-  let lastErr = null;
-  for (const base of BACKEND_URLS) {
-    try {
-      return await fetch(`${base}${path}`, { ...init, signal });
-    } catch (err) {
-      lastErr = err;
-      if (err?.name === "AbortError") throw err;
-      if (!isNetworkFailure(err)) throw err;
-      // Retry against 127.0.0.1 if localhost resolution fails on Windows.
-    }
-  }
-  throw lastErr;
+  return fetch(`${BACKEND_URL}${path}`, { ...init, signal });
 }
 
 async function handlePing() {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), OUTCOME_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), PING_TIMEOUT_MS);
   try {
     const res = await fetchBackend("/health", { method: "GET" }, controller.signal);
     const data = await res.json().catch(() => null);
@@ -146,7 +136,7 @@ async function handleAnswer(payload) {
     const elapsedMs = Math.round(performance.now() - t0);
     if (err?.name === "AbortError") {
       console.warn(`[Vicio BG] <- ABORT timeout (${elapsedMs}ms)`);
-      return { ok: false, error: "Request timed out (15s)", status: null };
+      return { ok: false, error: "Request timed out (16s)", status: null };
     }
     const msg = isNetworkFailure(err) ? OFFLINE_MSG : err?.message || OFFLINE_MSG;
     console.warn(`[Vicio BG] <- ERROR (${elapsedMs}ms)`, msg);

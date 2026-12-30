@@ -103,12 +103,31 @@ export function tierFor(text, direction = "rare") {
   return { tier: order[idx], unknown };
 }
 
-function tierFromFamiliarity(familiarity, direction = "rare") {
-  let idx = 3; // 1..3 -> deepcut
-  if (familiarity >= 8) idx = 0; // 8..10 -> plankton
-  else if (familiarity >= 6) idx = 1; // 6..7 -> schooler
-  else if (familiarity >= 4) idx = 2; // 4..5 -> rare
+function tierIndexFromRank(rank) {
+  if (rank === null) return 3;
+  if (rank <= TIER_RANK_THRESHOLDS.plankton) return 0;
+  if (rank <= TIER_RANK_THRESHOLDS.schooler) return 1;
+  if (rank <= TIER_RANK_THRESHOLDS.rare) return 2;
+  return 3;
+}
 
+function tierIndexFromFamiliarity(familiarity, direction = "rare") {
+  if (direction === "common") {
+    // Common survey (Noillirk): 9-10 = top crowd tier (index 0 in TIERS_COMMON -> "deepcut"/85pt).
+    if (familiarity >= 9) return 0;
+    if (familiarity >= 7) return 1;
+    if (familiarity >= 5) return 2;
+    return 3;
+  }
+  // Rare trivia: keep well-known & trivia-cliche picks out of the top deepcut slot.
+  if (familiarity >= 7) return 0; // plankton
+  if (familiarity >= 5) return 1; // schooler
+  if (familiarity >= 3) return 2; // rare
+  return 3; // 1..2 -> true deepcut
+}
+
+function tierFromFamiliarity(familiarity, direction = "rare") {
+  const idx = tierIndexFromFamiliarity(familiarity, direction);
   const order = direction === "common" ? TIERS_COMMON : TIERS_RARE;
   return order[idx];
 }
@@ -188,21 +207,46 @@ export function expectedScore(
   candidate,
   { pAccepted, direction = "rare", family = "rarity-trivia", commonAnswers = [], familiarity, rareBias = false } = {}
 ) {
-  const { tier: freqTier, unknown } = tierFor(candidate, direction);
-  const useFamiliarity =
-    unknown &&
+  const rank = rankOf(candidate);
+  const unknown = rank === null;
+  const hasFam =
     familiarity !== undefined &&
     familiarity !== null &&
     Number.isFinite(Number(familiarity));
+  const fam = hasFam ? Number(familiarity) : null;
+  const order = direction === "common" ? TIERS_COMMON : TIERS_RARE;
+  const freqIdx = tierIndexFromRank(rank);
+  const freqTier = order[freqIdx];
 
-  const tier = useFamiliarity
-    ? tierFromFamiliarity(Number(familiarity), direction)
-    : freqTier;
-  const tierSource = useFamiliarity ? "familiarity" : "frequency";
+  let tier = freqTier;
+  let tierSource = "frequency";
+  let usedFamForTier = false;
+
+  if (direction === "common" && hasFam) {
+    // In Noillirk / common-survey, Google Web 2006 word frequency wrongly penalizes answers like
+    // "towel" (10k) and "sunscreen" (26k) below "book" (176) — trust LLM survey popularity instead.
+    tier = tierFromFamiliarity(fam, "common");
+    tierSource = "familiarity";
+    usedFamForTier = true;
+  } else if (unknown && hasFam) {
+    tier = tierFromFamiliarity(fam, direction);
+    tierSource = "familiarity";
+    usedFamForTier = true;
+  } else if (direction === "rare" && hasFam) {
+    // For rare trivia, prevent well-known/cliche words missing from count_1w.txt (e.g. Carbonara,
+    // Tuatara) from stealing the deepcut slot: take the more conservative (lower-rarity) tier.
+    const famIdx = tierIndexFromFamiliarity(fam, "rare");
+    if (famIdx < freqIdx) {
+      tier = order[famIdx];
+      tierSource = "familiarity";
+      usedFamForTier = true;
+    }
+  }
+
   const points = TIER_POINTS[tier];
   const guardFactor = aliasGuardFactor(candidate, commonAnswers);
   // Skip the 0.5 unknown-word penalty when familiarity provides an explicit rarity estimate.
-  const baseP = unknown && !useFamiliarity ? pAccepted * 0.5 : pAccepted;
+  const baseP = unknown && !usedFamForTier ? pAccepted * 0.5 : pAccepted;
   // Reverse the validity prior in "common" direction so common crowd staples stay high-confidence
   // (the top-scoring slot in common mode is "deepcut" = 85 pts).
   const prior =
@@ -221,11 +265,17 @@ export function expectedScore(
   const minConf = profile?.minConfidenceForBoost ?? 0.45;
   const multipliers = profile?.multipliers ?? RARITY_BIAS_MULTIPLIERS;
 
-  // Apply ultra-rare ranking bias only to sufficiently confident answers so hallucinations don't win.
-  const rarityWeight =
-    rareBias && direction === "rare" && pAccepted >= minConf
-      ? (multipliers[tier] ?? 1)
-      : 1;
+  let rarityWeight = 1;
+  if (direction === "common" && hasFam) {
+    // Smoothly favor higher human-survey popularity (fam 10 > 9 > 8...).
+    rarityWeight = 0.5 + fam * 0.1;
+  } else if (rareBias && direction === "rare" && pAccepted >= minConf) {
+    // Strongly boost genuine ultra-rare picks, with extra separation for fam=1 vs fam=2 vs fam=3.
+    const baseMult = multipliers[tier] ?? 1;
+    const uniquenessBoost =
+      hasFam && fam <= 2 ? 1.25 - (fam - 1) * 0.15 : hasFam && fam >= 4 ? 0.85 : 1;
+    rarityWeight = baseMult * uniquenessBoost;
+  }
   const rankScore = expected * rarityWeight;
 
   return {

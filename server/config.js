@@ -35,8 +35,8 @@ export const FAMILY_RANK_PROFILES = {
 export const DEFAULT_ANSWER_LIMIT = 12;
 export const MAX_ANSWER_LIMIT = 20;
 
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite";
-export const DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-2.5-flash-lite,gemini-2.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
+export const DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.1-flash-lite,gemini-3.5-flash-lite";
 
 export const ALIAS_GUARD = {
   maxDistanceShort: 1,
