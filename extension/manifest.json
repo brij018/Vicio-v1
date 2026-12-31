@@ -43,5 +43,5 @@
   "action": {
     "default_popup": "popup.html"
   },
-  "host_permissions": ["https://vicio-v1-1.onrender.com/*"]
+  "host_permissions": ["https://vicio-v1-4hdy.onrender.com/*"]
 }

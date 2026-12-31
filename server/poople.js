@@ -1,38 +1,61 @@
-// Deterministic 4-letter Poople BFS shortest-path word-ladder solver (zero LLM calls).
+// Deterministic 4-letter Poople shortest-path word-ladder solver using clean ENABLE1 dictionary words (zero LLM calls).
 
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const FREQ_PATH = fileURLToPath(new URL("../data/count_1w.txt", import.meta.url));
-const MAX_POOL_SIZE = 4500;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TARGET = "POOP";
 
-function loadFourLetterPool(filePath, maxSize = MAX_POOL_SIZE) {
-  const words = [];
-  const seen = new Set();
-  const raw = fs.readFileSync(filePath, "utf8");
+function findWordFile(filename) {
+  const candidates = [
+    path.join(__dirname, "../data", filename),
+    path.join(__dirname, "data", filename),
+    path.join(process.cwd(), "data", filename),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
 
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line) continue;
-    const tab = line.indexOf("\t");
-    if (tab === -1) continue;
-    const w = line.slice(0, tab).trim().toLowerCase();
-    if (!/^[a-z]{4}$/.test(w) || seen.has(w)) continue;
-    seen.add(w);
-    words.push(w);
-    if (words.length >= maxSize) break;
+function loadFourLetterPool() {
+  const words = [];
+  const ranks = new Map();
+  const dictPath = findWordFile("poople_words.txt");
+
+  if (dictPath) {
+    const raw = fs.readFileSync(dictPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const w = line.trim().toLowerCase();
+      if (!/^[a-z]{4}$/.test(w) || ranks.has(w)) continue;
+      ranks.set(w, words.length);
+      words.push(w);
+    }
+  } else {
+    console.warn("[Vicio] poople_words.txt not found — falling back to count_1w.txt");
+    const freqPath = findWordFile("count_1w.txt");
+    if (freqPath) {
+      const raw = fs.readFileSync(freqPath, "utf8");
+      for (const line of raw.split(/\r?\n/)) {
+        const tab = line.indexOf("\t");
+        if (tab === -1) continue;
+        const w = line.slice(0, tab).trim().toLowerCase();
+        if (!/^[a-z]{4}$/.test(w) || ranks.has(w)) continue;
+        ranks.set(w, words.length);
+        words.push(w);
+        if (words.length >= 2500) break;
+      }
+    }
   }
 
   // Always guarantee the target word "poop" is present.
-  if (!seen.has("poop")) {
+  if (!ranks.has("poop")) {
+    ranks.set("poop", words.length);
     words.push("poop");
-    seen.add("poop");
   }
 
-  return words;
+  return { words, ranks };
 }
 
-function buildBuckets(wordList) {
+function buildBuckets(wordList, ranks) {
   const buckets = new Map();
   for (const raw of wordList) {
     const w = raw.toLowerCase();
@@ -46,10 +69,16 @@ function buildBuckets(wordList) {
       list.push(w);
     }
   }
+  // Keep every neighbor bucket ordered by everyday word frequency (most common real words first).
+  if (ranks) {
+    for (const list of buckets.values()) {
+      list.sort((a, b) => (ranks.get(a) ?? 999999) - (ranks.get(b) ?? 999999));
+    }
+  }
   return buckets;
 }
 
-function getNeighbors(word, buckets) {
+function getNeighbors(word, buckets, ranks = DEFAULT_RANKS) {
   const out = [];
   const seen = new Set([word]);
   for (let i = 0; i < word.length; i++) {
@@ -63,11 +92,14 @@ function getNeighbors(word, buckets) {
       }
     }
   }
+  if (ranks) {
+    out.sort((a, b) => (ranks.get(a) ?? 999999) - (ranks.get(b) ?? 999999));
+  }
   return out;
 }
 
-const DEFAULT_WORDS = loadFourLetterPool(FREQ_PATH);
-const DEFAULT_BUCKETS = buildBuckets(DEFAULT_WORDS);
+const { words: DEFAULT_WORDS, ranks: DEFAULT_RANKS } = loadFourLetterPool();
+const DEFAULT_BUCKETS = buildBuckets(DEFAULT_WORDS, DEFAULT_RANKS);
 
 /**
  * Parse start/target 4-letter words from either an object or prompt text

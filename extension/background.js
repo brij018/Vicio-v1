@@ -1,6 +1,6 @@
 // Background service worker: bridges content scripts and the Vicio backend.
 
-const BACKEND_URL = "https://vicio-v1-1.onrender.com";
+const BACKEND_URL = "https://vicio-v1-4hdy.onrender.com";
 const ANSWER_TIMEOUT_MS = 16_000;
 const PING_TIMEOUT_MS = 12_000;
 const OUTCOME_TIMEOUT_MS = 5_000;
